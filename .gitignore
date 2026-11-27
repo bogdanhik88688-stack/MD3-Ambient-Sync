@@ -1,0 +1,11 @@
+.tools/
+dist/
+android/build/
+android/out/
+android/debug.keystore
+pc/AmbientSyncPC.exe
+pc/cache/
+pc/obj/
+*.log
+.DS_Store
+Thumbs.db
