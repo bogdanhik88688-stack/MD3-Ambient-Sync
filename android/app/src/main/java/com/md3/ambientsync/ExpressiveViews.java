@@ -39,7 +39,8 @@ public final class ExpressiveViews {
         SLIDE("Скролл"),
         FLIP("Переворот"),
         BOUNCE("Пружина"),
-        FADE("Затухание");
+        FADE("Затухание"),
+        ZOOM("Пульс");
 
         public final String label;
 
@@ -215,6 +216,17 @@ public final class ExpressiveViews {
                     }
                     case FADE: {
                         outView.setAlpha(1f - t);
+                        inView.setAlpha(t);
+                        break;
+                    }
+                    case ZOOM: {
+                        float outScale = 1f + 0.25f * t;
+                        float inScale = 0.72f + 0.28f * rawT;
+                        outView.setScaleX(outScale);
+                        outView.setScaleY(outScale);
+                        outView.setAlpha(Math.max(0f, 1f - t * 1.2f));
+                        inView.setScaleX(inScale);
+                        inView.setScaleY(inScale);
                         inView.setAlpha(t);
                         break;
                     }

@@ -1,6 +1,8 @@
 package com.md3.ambientsync;
 
 import android.Manifest;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -48,24 +50,24 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Always-on Material Design 3 Expressive Desk Clock + Power-Saved Backlight Sync.
- * - Shows HH:mm:ss with selectable digit transition animations (Blur by default), date, Russian weekday
- * - Scans backlight color every 3s (10s camera-sleep burst in Ultra Eco mode) + anti-jitter stop-filter
- * - Simultaneously lights up GT-I9300I RGB LED (sysfs/notification), updates MELK-OA10 BLE strip,
- *   and syncs dual-monitor Windows PC wallpapers
- * - Supports boot autostart + safe background app cleanup + explicit Exit button restoring power state
+ * Always-on Material Design 3 Expressive Desk Dashboard v1.8.3.
+ * - Stationary fixed top bar with ⚙️ Settings, LED status, Battery & Exit
+ * - Horizontal ExpressivePager below the top bar with 3 selectable swipe animations
+ * - Main screen with customizable clock backdrop ("подложка под часы"), expandable action drawer,
+ *   and Night-Mode color lock + "▶ Компьютер снова включен" resume button
+ * - Default Screen 2: Live Weather with settlement/city picker + 4-day forecast
+ * - Screen Editor in Settings to add, reorder, customize, or toggle workspace screens
  */
 public final class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 1001;
@@ -80,35 +82,54 @@ public final class MainActivity extends Activity {
     private BleStripController bleStripController;
     private AlarmTimerManager alarmTimerManager;
     private NightModeController nightModeController;
+    private WorkspaceConfig workspaceConfig;
+    private WeatherController weatherController;
 
-    // UI references
+    // Stationary Top Header references
     private ExpressiveViews.AmbientBackdropView backdropView;
+    private LinearLayout topBarContainer;
     private ExpressiveViews.LedIndicatorView ledView;
-    private ExpressiveViews.ReticleOverlayView reticleView;
+    private TextView ledTitleView;
+    private TextView btnTopSettings;
+    private TextView batteryPillView;
+    private TextView btnExit;
+    private TextView pcStatusBadge;
+    private TextView bleStatusBadge;
+    private LinearLayout pageTabsRow;
+    private final List<TextView> pageTabPills = new ArrayList<>();
+
+    // Workspace Pager below stationary header
+    private ExpressivePager workspacePager;
+    private final List<View> styledSurfaceCards = new ArrayList<>();
+    private final List<View> styledSubCards = new ArrayList<>();
+    private final List<TextView> themedPrimaryTexts = new ArrayList<>();
+    private final List<TextView> themedSecondaryTexts = new ArrayList<>();
+    private final List<TextView> themedMiniClocks = new ArrayList<>();
+    private final List<TextView> themedHubButtons = new ArrayList<>();
+
+    // Screen 1 (Clock Main) references
     private ExpressiveViews.ExpressiveClockView clockView;
     private LinearLayout clockHeroCard;
+    private LinearLayout clockPlateView;
     private LinearLayout dateDayPill;
     private TextView heroToolsBadge;
     private LinearLayout sensorCard;
-    private LinearLayout alertOverlay;
-    private TextView alertTitleView;
-    private TextView alertSubView;
-    private TextView btnAlertStop;
-    private TextView btnAlertSnooze;
-    private View colorSwatchCircle;
     private TextView dateView;
     private TextView dayView;
-    private TextView ledTitleView;
-    private TextView batteryPillView;
-    private TextView btnExit;
+    private View colorSwatchCircle;
     private TextView hexBadgeView;
     private TextView statusLineView;
-    private TextView pcStatusBadge;
-    private TextView bleStatusBadge;
     private TextureView previewTexture;
     private TextView sleepPlaceholderView;
     private FrameLayout previewWrap;
+    private ExpressiveViews.ReticleOverlayView reticleView;
 
+    // Redesigned button drawer & PcResume CTA
+    private TextView btnPcResumed;
+    private TextView btnHubPcResumed;
+    private TextView btnExpandDrawer;
+    private LinearLayout buttonsDrawer;
+    private boolean drawerExpanded = false;
     private TextView btnAnimStyle;
     private TextView btnCameraLens;
     private TextView btnWbLock;
@@ -121,7 +142,17 @@ public final class MainActivity extends Activity {
     private TextView btnTimers;
     private TextView btnNightMode;
     private TextView btnBrightness;
-    private TextView btnPcIp;
+
+    // Weather screen live references
+    private final List<WeatherScreenViewRef> weatherScreenRefs = new ArrayList<>();
+    private TextView sysMonitorInfoView;
+
+    // Alert overlay
+    private LinearLayout alertOverlay;
+    private TextView alertTitleView;
+    private TextView alertSubView;
+    private TextView btnAlertStop;
+    private TextView btnAlertSnooze;
 
     // Dynamic MD3 palette state
     private Md3Palette currentPalette = Md3Palette.fromSeed(103, 80, 164);
@@ -131,20 +162,22 @@ public final class MainActivity extends Activity {
     private final Locale ruLocale = new Locale("ru", "RU");
     private final SimpleDateFormat fmtDate = new SimpleDateFormat("d MMMM yyyy", ruLocale);
     private final SimpleDateFormat fmtDay = new SimpleDateFormat("EEEE", ruLocale);
+    private final SimpleDateFormat fmtMiniClock = new SimpleDateFormat("HH:mm:ss", ruLocale);
     private int burnInStep = 0;
 
-    // Settings
+    // Settings & state
     private ExpressiveViews.ClockAnimStyle animStyle = ExpressiveViews.ClockAnimStyle.BLUR;
     private SystemPowerManager.PowerMode powerMode = SystemPowerManager.PowerMode.OPTIMAL;
     private boolean useFrontCamera = false;
     private boolean fixedDaylightWb = false;
     private boolean cameraPaused = false;
+    private volatile boolean pcResumeHold = false;
     private boolean customBrightnessEnabled = false;
     private float customBrightnessValue = 0.72f;
     private boolean permissionsRequestedOnce = false;
     private boolean exiting = false;
 
-    // Periodic scan & anti-jitter / percentage threshold state
+    // Periodic scan & anti-jitter state
     private volatile long lastScanElapsedMs = 0L;
     private int lastDetectedR = 103, lastDetectedG = 80, lastDetectedB = 164;
     private volatile boolean hasDetectedSample = false;
@@ -176,6 +209,17 @@ public final class MainActivity extends Activity {
     private volatile boolean activityResumed = false;
     private volatile boolean ultraSingleShotPending = false;
     private volatile int burstFrameCount = 0;
+    private volatile int cameraErrorRetries = 0;
+
+    private static final class WeatherScreenViewRef {
+        TextView cityBtn;
+        TextView metaBadge;
+        TextView bigIcon;
+        TextView bigTemp;
+        TextView condText;
+        TextView statsText;
+        LinearLayout forecastRow;
+    }
 
     private final Runnable clockTick = new Runnable() {
         @Override
@@ -185,8 +229,14 @@ public final class MainActivity extends Activity {
         }
     };
 
+    private final Runnable autoCollapseDrawerRunnable = () -> {
+        if (drawerExpanded && workspaceConfig != null && workspaceConfig.autoCollapseDrawer) {
+            setDrawerExpanded(false, true);
+        }
+    };
+
     private final Runnable ultraWakeRunnable = () -> {
-        if (exiting || !activityResumed || cameraPaused || isNightMutingCamera()) return;
+        if (exiting || !activityResumed || isScanningBlocked()) return;
         if (powerMode.cameraSleepBetweenScans) {
             burstFrameCount = 0;
             ultraSingleShotPending = true;
@@ -209,6 +259,7 @@ public final class MainActivity extends Activity {
 
         useFrontCamera = prefs.getBoolean("front_cam", false);
         fixedDaylightWb = prefs.getBoolean("fixed_wb", false);
+        pcResumeHold = prefs.getBoolean("pc_resume_hold", false);
         customBrightnessEnabled = prefs.getBoolean("custom_brightness_on", false);
         customBrightnessValue = prefs.getFloat("custom_brightness_val", 0.72f);
         animStyle = ExpressiveViews.ClockAnimStyle.fromName(
@@ -226,6 +277,8 @@ public final class MainActivity extends Activity {
             );
         }
 
+        workspaceConfig = new WorkspaceConfig(prefs);
+
         ledController = new NotificationLedController(this);
         ledController.setRootSysfsEnabled(prefs.getBoolean("root_led", true));
 
@@ -238,6 +291,8 @@ public final class MainActivity extends Activity {
                 styleStatusBadge(pcStatusBadge, connected);
             }
         }));
+
+        weatherController = new WeatherController(prefs, pcSyncClient);
 
         bleStripController = new BleStripController(this, prefs);
         bleStripController.setStatusListener((connected, label) -> mainHandler.post(() -> {
@@ -270,7 +325,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onLuxUpdated(float lux, boolean sensorPresent) {
-                // UI badge updates on second tick / transition
+                // Updated on tick/transition
             }
         });
 
@@ -284,6 +339,7 @@ public final class MainActivity extends Activity {
         applyNightModeTransition();
         updateClockAndCountdown();
         syncToggleLabels();
+        refreshWeatherData(false);
 
         handleIncomingIntent(getIntent());
     }
@@ -324,10 +380,14 @@ public final class MainActivity extends Activity {
             burstFrameCount = 0;
             ultraSingleShotPending = true;
         }
-        if (!isNightMutingCamera()) {
+        if (!isScanningBlocked()) {
             startCameraPipeline();
         }
+        if (pcSyncClient != null) pcSyncClient.checkConnectionOnce();
         bleStripController.startOrReconnect();
+        if (weatherController != null) {
+            weatherController.refreshIfStale((d, err) -> bindAllWeatherViews());
+        }
         syncToggleLabels();
     }
 
@@ -338,6 +398,7 @@ public final class MainActivity extends Activity {
         if (nightModeController != null) nightModeController.stopSensorListening();
         mainHandler.removeCallbacks(clockTick);
         mainHandler.removeCallbacks(ultraWakeRunnable);
+        mainHandler.removeCallbacks(autoCollapseDrawerRunnable);
         stopCameraPipeline(true);
     }
 
@@ -363,7 +424,9 @@ public final class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        int savedPage = workspacePager != null ? workspacePager.getCurrentPage() : 0;
         buildExpressiveUi();
+        if (workspacePager != null) workspacePager.setCurrentPage(savedPage, false);
         applyPaletteVisuals(currentPalette);
         updateClockAndCountdown();
         syncToggleLabels();
@@ -432,22 +495,29 @@ public final class MainActivity extends Activity {
 
         LinearLayout rootContent = new LinearLayout(this);
         rootContent.setOrientation(LinearLayout.VERTICAL);
-        rootContent.setGravity(Gravity.CENTER_HORIZONTAL);
-        rootContent.setPadding(dp(12), dp(10), dp(12), dp(10));
+        rootContent.setPadding(dp(12), dp(8), dp(12), dp(8));
         frame.addView(rootContent, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 1. Top bezel LED indicator + Battery pill + Exit button
+        // ==================== FIXED STATIONARY TOP PANEL (NEVER SWIPES) ====================
+        topBarContainer = new LinearLayout(this);
+        topBarContainer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hdrLp.bottomMargin = dp(landscape ? 5 : 7);
+        rootContent.addView(topBarContainer, hdrLp);
+
+        // Row 1: LED Dome + LED Hex + Settings Button + Battery Pill + Exit Button
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         topLp.bottomMargin = dp(4);
-        rootContent.addView(topBar, topLp);
+        topBarContainer.addView(topBar, topLp);
 
         ledView = new ExpressiveViews.LedIndicatorView(this);
-        LinearLayout.LayoutParams ledLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        LinearLayout.LayoutParams ledLp = new LinearLayout.LayoutParams(dp(28), dp(28));
         ledLp.rightMargin = dp(6);
         topBar.addView(ledView, ledLp);
 
@@ -456,6 +526,13 @@ public final class MainActivity extends Activity {
         ledTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         ledTitleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         topBar.addView(ledTitleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        btnTopSettings = makePillTextView("⚙ Настройки", 10.5f, true);
+        LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        setLp.rightMargin = dp(6);
+        topBar.addView(btnTopSettings, setLp);
+        btnTopSettings.setOnClickListener(v -> openMainSettings());
 
         batteryPillView = makePillTextView("⚡--%", 10.5f, true);
         LinearLayout.LayoutParams batLp = new LinearLayout.LayoutParams(
@@ -468,306 +545,38 @@ public final class MainActivity extends Activity {
         topBar.addView(btnExit);
         btnExit.setOnClickListener(v -> exitAppCleanly());
 
-        // 1B. Link status bar (BLE MELK-OA10 & PC)
+        // Row 2: Fixed Link Badges (BLE & PC) + Clickable Workspace Page Indicators
         LinearLayout linkBar = new LinearLayout(this);
         linkBar.setOrientation(LinearLayout.HORIZONTAL);
         linkBar.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lbLp.bottomMargin = dp(landscape ? 6 : 8);
-        rootContent.addView(linkBar, lbLp);
+        topBarContainer.addView(linkBar);
 
         bleStatusBadge = makePillTextView("○ " + bleStripController.getSelectedName(), 10f, true);
         LinearLayout.LayoutParams bleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        bleLp.rightMargin = dp(6);
+        bleLp.rightMargin = dp(5);
         linkBar.addView(bleStatusBadge, bleLp);
         bleStatusBadge.setOnClickListener(v -> openBluetoothPickerDialog());
 
         pcStatusBadge = makePillTextView("○ ПК...", 10f, true);
-        linkBar.addView(pcStatusBadge, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pcLp.rightMargin = dp(5);
+        linkBar.addView(pcStatusBadge, pcLp);
         pcStatusBadge.setOnClickListener(v -> showPcIpDialog());
 
-        // 2. Main columns
-        LinearLayout mainColumns = new LinearLayout(this);
-        mainColumns.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        mainColumns.setGravity(Gravity.CENTER);
-        rootContent.addView(mainColumns, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        // 2A. Expressive Clock Hero Card
-        clockHeroCard = new LinearLayout(this);
-        clockHeroCard.setOrientation(LinearLayout.VERTICAL);
-        clockHeroCard.setGravity(Gravity.CENTER);
-        clockHeroCard.setClipChildren(false);
-        clockHeroCard.setClipToPadding(false);
-        clockHeroCard.setPadding(dp(10), dp(landscape ? 10 : 14), dp(10), dp(landscape ? 10 : 12));
-        LinearLayout.LayoutParams clockLp = landscape
-                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.05f)
-                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
-        if (landscape) clockLp.rightMargin = dp(10); else clockLp.bottomMargin = dp(8);
-        mainColumns.addView(clockHeroCard, clockLp);
-
-        clockView = new ExpressiveViews.ExpressiveClockView(this);
-        clockHeroCard.addView(clockView, new LinearLayout.LayoutParams(
+        pageTabsRow = new LinearLayout(this);
+        pageTabsRow.setOrientation(LinearLayout.HORIZONTAL);
+        pageTabsRow.setGravity(Gravity.CENTER_VERTICAL);
+        linkBar.addView(pageTabsRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        dateDayPill = new LinearLayout(this);
-        dateDayPill.setOrientation(LinearLayout.VERTICAL);
-        dateDayPill.setGravity(Gravity.CENTER);
-        dateDayPill.setPadding(dp(16), dp(7), dp(16), dp(7));
-        LinearLayout.LayoutParams ddLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ddLp.topMargin = dp(landscape ? 8 : 12);
-        clockHeroCard.addView(dateDayPill, ddLp);
+        // ==================== SWIPEABLE WORKSPACE PAGER ====================
+        workspacePager = new ExpressivePager(this);
+        workspacePager.setSwipeAnimStyle(workspaceConfig.swipeAnimStyle);
+        workspacePager.setOnPageChangeListener(pos -> updatePageTabSelection(pos));
+        rootContent.addView(workspacePager, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        dayView = new TextView(this);
-        dayView.setText("Пятница");
-        dayView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
-        dayView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        dayView.setGravity(Gravity.CENTER);
-        dateDayPill.addView(dayView);
-
-        dateView = new TextView(this);
-        dateView.setText("27 ноября 2026");
-        dateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        dateView.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        dateView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dLp.topMargin = dp(2);
-        dateDayPill.addView(dateView, dLp);
-
-        heroToolsBadge = makePillTextView("", 11f, true);
-        heroToolsBadge.setPadding(dp(12), dp(5), dp(12), dp(5));
-        heroToolsBadge.setVisibility(View.GONE);
-        LinearLayout.LayoutParams htbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        htbLp.topMargin = dp(8);
-        clockHeroCard.addView(heroToolsBadge, htbLp);
-        heroToolsBadge.setOnClickListener(v -> {
-            if (alarmTimerManager != null && alarmTimerManager.countRunningTimers() > 0) {
-                openTimersDialog();
-            } else if (alarmTimerManager != null && alarmTimerManager.countEnabledAlarms() > 0) {
-                openAlarmsDialog();
-            } else {
-                openNightModeDialog();
-            }
-        });
-
-        // 2B. Live Backlight Sensor & Controls Card
-        sensorCard = new LinearLayout(this);
-        sensorCard.setOrientation(LinearLayout.VERTICAL);
-        sensorCard.setPadding(dp(10), dp(10), dp(10), dp(10));
-        LinearLayout.LayoutParams sensorLp = landscape
-                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.95f)
-                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mainColumns.addView(sensorCard, sensorLp);
-
-        LinearLayout previewAndStats = new LinearLayout(this);
-        previewAndStats.setOrientation(LinearLayout.HORIZONTAL);
-        previewAndStats.setGravity(Gravity.CENTER_VERTICAL);
-        sensorCard.addView(previewAndStats);
-
-        previewWrap = new FrameLayout(this);
-        int previewBox = dp(landscape ? 74 : 76);
-        LinearLayout.LayoutParams pwLp = new LinearLayout.LayoutParams(previewBox, previewBox);
-        pwLp.rightMargin = dp(10);
-        previewWrap.setClipToOutline(true);
-        previewWrap.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(18));
-            }
-        });
-        previewAndStats.addView(previewWrap, pwLp);
-
-        previewTexture = new TextureView(this);
-        previewTexture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            @Override
-            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-                configurePreviewTransform();
-                startCameraPipeline();
-            }
-            @Override
-            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
-                configurePreviewTransform();
-            }
-            @Override
-            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-                stopCameraPipeline(true);
-                return true;
-            }
-            @Override
-            public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
-        });
-        previewWrap.addView(previewTexture, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        reticleView = new ExpressiveViews.ReticleOverlayView(this);
-        reticleView.setFullFrame(analyzer.isFullFrameMode());
-        previewWrap.addView(reticleView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        sleepPlaceholderView = new TextView(this);
-        sleepPlaceholderView.setText("КАМЕРА\nВЫКЛ");
-        sleepPlaceholderView.setGravity(Gravity.CENTER);
-        sleepPlaceholderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        sleepPlaceholderView.setBackgroundColor(0xEE000000);
-        sleepPlaceholderView.setVisibility(View.GONE);
-        previewWrap.addView(sleepPlaceholderView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        LinearLayout statsCol = new LinearLayout(this);
-        statsCol.setOrientation(LinearLayout.VERTICAL);
-        previewAndStats.addView(statsCol, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout hexRow = new LinearLayout(this);
-        hexRow.setOrientation(LinearLayout.HORIZONTAL);
-        hexRow.setGravity(Gravity.CENTER_VERTICAL);
-        statsCol.addView(hexRow);
-
-        colorSwatchCircle = new View(this);
-        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(dp(20), dp(20));
-        swLp.rightMargin = dp(8);
-        hexRow.addView(colorSwatchCircle, swLp);
-
-        hexBadgeView = new TextView(this);
-        hexBadgeView.setText("#6750A4");
-        hexBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
-        hexBadgeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        hexRow.addView(hexBadgeView);
-
-        final int[][] demoPalette = new int[][]{
-                {255, 42, 133}, {0, 229, 255}, {124, 77, 255}, {0, 230, 118}, {255, 145, 0}
-        };
-        final int[] demoIdx = new int[]{0};
-        hexRow.setOnClickListener(v -> {
-            lastScanElapsedMs = SystemClock.elapsedRealtime();
-            onColorDetermined(lastDetectedR, lastDetectedG, lastDetectedB, true);
-        });
-        hexRow.setOnLongClickListener(v -> {
-            int[] c = demoPalette[demoIdx[0] % demoPalette.length];
-            demoIdx[0]++;
-            lastScanElapsedMs = SystemClock.elapsedRealtime();
-            onColorDetermined(c[0], c[1], c[2], true);
-            return true;
-        });
-
-        statusLineView = new TextView(this);
-        statusLineView.setText("Ожидание кадра...");
-        statusLineView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.topMargin = dp(3);
-        statsCol.addView(statusLineView, stLp);
-
-        // Controls Row 1: Animation, Camera, WB, Zone
-        LinearLayout chipsRow1 = new LinearLayout(this);
-        chipsRow1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams cr1Lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cr1Lp.topMargin = dp(8);
-        sensorCard.addView(chipsRow1, cr1Lp);
-
-        btnAnimStyle = makeActionChip("Размытие");
-        btnCameraLens = makeActionChip("Тыл");
-        btnWbLock = makeActionChip("ББ:Авто");
-        btnZone = makeActionChip("Центр");
-        addWeightedChip(chipsRow1, btnAnimStyle, true);
-        addWeightedChip(chipsRow1, btnCameraLens, true);
-        addWeightedChip(chipsRow1, btnWbLock, true);
-        addWeightedChip(chipsRow1, btnZone, false);
-
-        // Controls Row 2: Power Mode, Clean Background, Root LED, Pause
-        LinearLayout chipsRow2 = new LinearLayout(this);
-        chipsRow2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams cr2Lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cr2Lp.topMargin = dp(6);
-        sensorCard.addView(chipsRow2, cr2Lp);
-
-        btnPowerMode = makeActionChip("Оптим.");
-        btnCleanBg = makeActionChip("Очистка");
-        btnRootLed = makeActionChip("LED");
-        btnPauseCam = makeActionChip("Пауза");
-        addWeightedChip(chipsRow2, btnPowerMode, true);
-        addWeightedChip(chipsRow2, btnCleanBg, true);
-        addWeightedChip(chipsRow2, btnRootLed, true);
-        addWeightedChip(chipsRow2, btnPauseCam, false);
-
-        // Controls Row 3: Alarms, Timers, Night Mode, Brightness
-        LinearLayout chipsRow3 = new LinearLayout(this);
-        chipsRow3.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams cr3Lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cr3Lp.topMargin = dp(6);
-        sensorCard.addView(chipsRow3, cr3Lp);
-
-        btnAlarms = makeActionChip("⏰ Буд.");
-        btnTimers = makeActionChip("⏱ Таймер");
-        btnNightMode = makeActionChip("🌙 Ночь");
-        btnBrightness = makeActionChip("☀ 72%");
-        addWeightedChip(chipsRow3, btnAlarms, true);
-        addWeightedChip(chipsRow3, btnTimers, true);
-        addWeightedChip(chipsRow3, btnNightMode, true);
-        addWeightedChip(chipsRow3, btnBrightness, false);
-
-        btnAnimStyle.setOnClickListener(v -> showAnimStyleDialog());
-        btnPowerMode.setOnClickListener(v -> showPowerDialog());
-        btnCleanBg.setOnClickListener(v -> runManualCleanup(true));
-
-        btnAlarms.setOnClickListener(v -> openAlarmsDialog());
-        btnTimers.setOnClickListener(v -> openTimersDialog());
-        btnNightMode.setOnClickListener(v -> openNightModeDialog());
-        btnBrightness.setOnClickListener(v -> openBrightnessDialog());
-
-        btnCameraLens.setOnClickListener(v -> {
-            useFrontCamera = !useFrontCamera;
-            prefs.edit().putBoolean("front_cam", useFrontCamera).apply();
-            syncToggleLabels();
-            stopCameraPipeline(true);
-            if (!isNightMutingCamera()) startCameraPipeline();
-        });
-
-        btnWbLock.setOnClickListener(v -> {
-            fixedDaylightWb = !fixedDaylightWb;
-            prefs.edit().putBoolean("fixed_wb", fixedDaylightWb).apply();
-            syncToggleLabels();
-            applyCameraSessionSettings();
-        });
-
-        btnPauseCam.setOnClickListener(v -> {
-            cameraPaused = !cameraPaused;
-            syncToggleLabels();
-            mainHandler.removeCallbacks(ultraWakeRunnable);
-            if (cameraPaused) {
-                stopCameraPipeline(false);
-                if (statusLineView != null) statusLineView.setText("Пауза • " + formatHex(lastDetectedR, lastDetectedG, lastDetectedB));
-            } else {
-                lastScanElapsedMs = 0L;
-                burstFrameCount = 0;
-                ultraSingleShotPending = powerMode.cameraSleepBetweenScans;
-                if (!isNightMutingCamera()) startCameraPipeline();
-            }
-        });
-
-        btnZone.setOnClickListener(v -> {
-            boolean next = !analyzer.isFullFrameMode();
-            analyzer.setFullFrameMode(next);
-            reticleView.setFullFrame(next);
-            syncToggleLabels();
-        });
-
-        btnRootLed.setOnClickListener(v -> {
-            boolean next = !ledController.isRootSysfsEnabled();
-            ledController.setRootSysfsEnabled(next);
-            prefs.edit().putBoolean("root_led", next).apply();
-            syncToggleLabels();
-            if (!isNightMutingCamera()) {
-                ledController.applyColor(lastDetectedR, lastDetectedG, lastDetectedB, true);
-            }
-        });
+        rebuildWorkspacePages(0);
 
         // Full-screen MD3 Alert Overlay when an alarm or timer rings
         alertOverlay = new LinearLayout(this);
@@ -832,12 +641,898 @@ public final class MainActivity extends Activity {
         setContentView(frame);
     }
 
+    private void rebuildWorkspacePages(int targetIndex) {
+        stopCameraPipeline(false);
+        styledSurfaceCards.clear();
+        styledSubCards.clear();
+        themedPrimaryTexts.clear();
+        themedSecondaryTexts.clear();
+        themedMiniClocks.clear();
+        themedHubButtons.clear();
+        weatherScreenRefs.clear();
+        pageTabsRow.removeAllViews();
+        pageTabPills.clear();
+        sysMonitorInfoView = null;
+        btnHubPcResumed = null;
+
+        List<WorkspaceConfig.WorkspacePage> enabledPages = workspaceConfig.getEnabledPages();
+        List<View> pageViews = new ArrayList<>();
+
+        for (int i = 0; i < enabledPages.size(); i++) {
+            final int pageIdx = i;
+            WorkspaceConfig.WorkspacePage cfg = enabledPages.get(i);
+
+            TextView tab = makePillTextView(cfg.icon, 10.5f, true);
+            tab.setPadding(dp(8), dp(4), dp(8), dp(4));
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i < enabledPages.size() - 1) tLp.rightMargin = dp(4);
+            tab.setOnClickListener(v -> workspacePager.setCurrentPage(pageIdx, true));
+            pageTabsRow.addView(tab, tLp);
+            pageTabPills.add(tab);
+
+            View pageView;
+            switch (cfg.type) {
+                case CLOCK_MAIN:
+                    pageView = buildClockMainPage();
+                    break;
+                case WEATHER:
+                    pageView = buildWeatherPage(cfg);
+                    break;
+                case CONTROLS_HUB:
+                    pageView = buildControlsHubPage(cfg);
+                    break;
+                case SYSTEM_MONITOR:
+                    pageView = buildSystemMonitorPage(cfg);
+                    break;
+                case CUSTOM_BOARD:
+                default:
+                    pageView = buildCustomBoardPage(cfg);
+                    break;
+            }
+            pageViews.add(pageView);
+        }
+
+        workspacePager.setSwipeAnimStyle(workspaceConfig.swipeAnimStyle);
+        workspacePager.setPages(pageViews, targetIndex);
+        updatePageTabSelection(workspacePager.getCurrentPage());
+        bindAllWeatherViews();
+        syncToggleLabels();
+        applyPaletteVisuals(currentPalette);
+        if (activityResumed && !isScanningBlocked()) {
+            startCameraPipeline();
+        }
+    }
+
+    private void updatePageTabSelection(int activeIndex) {
+        Md3Palette p = getEffectivePalette(currentPalette);
+        boolean nightOn = nightModeController != null && nightModeController.isNightActive();
+        boolean amoled = powerMode.amoledBlack || nightOn;
+        for (int i = 0; i < pageTabPills.size(); i++) {
+            TextView pill = pageTabPills.get(i);
+            boolean sel = (i == activeIndex);
+            styleChip(pill,
+                    sel ? p.primaryContainer : (amoled ? 0xFF0A0A0D : p.surfaceContainerHigh),
+                    sel ? p.onPrimaryContainer : p.onSurfaceVariant,
+                    sel ? p.primary : p.outlineVariant);
+        }
+    }
+
+    private View buildClockMainPage() {
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+
+        LinearLayout mainColumns = new LinearLayout(this);
+        mainColumns.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        mainColumns.setGravity(Gravity.CENTER);
+
+        // 2A. Expressive Clock Hero Card with customizable Clock Plate ("подложка под часы")
+        clockHeroCard = new LinearLayout(this);
+        clockHeroCard.setOrientation(LinearLayout.VERTICAL);
+        clockHeroCard.setGravity(Gravity.CENTER);
+        clockHeroCard.setClipChildren(false);
+        clockHeroCard.setClipToPadding(false);
+        clockHeroCard.setPadding(dp(10), dp(landscape ? 8 : 12), dp(10), dp(landscape ? 8 : 12));
+        LinearLayout.LayoutParams clockLp = landscape
+                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.08f)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+        if (landscape) clockLp.rightMargin = dp(10); else clockLp.bottomMargin = dp(8);
+        mainColumns.addView(clockHeroCard, clockLp);
+
+        clockPlateView = new LinearLayout(this);
+        clockPlateView.setOrientation(LinearLayout.VERTICAL);
+        clockPlateView.setGravity(Gravity.CENTER);
+        clockPlateView.setClipChildren(false);
+        clockPlateView.setClipToPadding(false);
+        clockPlateView.setPadding(dp(18), dp(10), dp(18), dp(10));
+        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clockHeroCard.addView(clockPlateView, cpLp);
+
+        clockView = new ExpressiveViews.ExpressiveClockView(this);
+        clockPlateView.addView(clockView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        dateDayPill = new LinearLayout(this);
+        dateDayPill.setOrientation(LinearLayout.VERTICAL);
+        dateDayPill.setGravity(Gravity.CENTER);
+        dateDayPill.setPadding(dp(16), dp(6), dp(16), dp(6));
+        LinearLayout.LayoutParams ddLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ddLp.topMargin = dp(landscape ? 10 : 12);
+        clockHeroCard.addView(dateDayPill, ddLp);
+
+        dayView = new TextView(this);
+        dayView.setText("Суббота");
+        dayView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        dayView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        dayView.setGravity(Gravity.CENTER);
+        dateDayPill.addView(dayView);
+
+        dateView = new TextView(this);
+        dateView.setText("28 ноября 2026");
+        dateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        dateView.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        dateView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dLp.topMargin = dp(2);
+        dateDayPill.addView(dateView, dLp);
+
+        heroToolsBadge = makePillTextView("", 11f, true);
+        heroToolsBadge.setPadding(dp(12), dp(5), dp(12), dp(5));
+        heroToolsBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams htbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        htbLp.topMargin = dp(8);
+        clockHeroCard.addView(heroToolsBadge, htbLp);
+        heroToolsBadge.setOnClickListener(v -> {
+            if (alarmTimerManager != null && alarmTimerManager.countRunningTimers() > 0) {
+                openTimersDialog();
+            } else if (alarmTimerManager != null && alarmTimerManager.countEnabledAlarms() > 0) {
+                openAlarmsDialog();
+            } else {
+                openNightModeDialog();
+            }
+        });
+
+        // 2B. Live Backlight Sensor & Expandable Controls Card
+        sensorCard = new LinearLayout(this);
+        sensorCard.setOrientation(LinearLayout.VERTICAL);
+        sensorCard.setGravity(Gravity.CENTER_VERTICAL);
+        sensorCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams sensorLp = landscape
+                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.92f)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mainColumns.addView(sensorCard, sensorLp);
+
+        LinearLayout previewAndStats = new LinearLayout(this);
+        previewAndStats.setOrientation(LinearLayout.HORIZONTAL);
+        previewAndStats.setGravity(Gravity.CENTER_VERTICAL);
+        sensorCard.addView(previewAndStats);
+
+        previewWrap = new FrameLayout(this);
+        int previewBox = dp(landscape ? 76 : 74);
+        LinearLayout.LayoutParams pwLp = new LinearLayout.LayoutParams(previewBox, previewBox);
+        pwLp.rightMargin = dp(10);
+        previewWrap.setClipToOutline(true);
+        previewWrap.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(18));
+            }
+        });
+        previewAndStats.addView(previewWrap, pwLp);
+
+        previewTexture = new TextureView(this);
+        previewTexture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                configurePreviewTransform();
+                startCameraPipeline();
+            }
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                configurePreviewTransform();
+            }
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                stopCameraPipeline(true);
+                return true;
+            }
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+        });
+        previewWrap.addView(previewTexture, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        reticleView = new ExpressiveViews.ReticleOverlayView(this);
+        reticleView.setFullFrame(analyzer.isFullFrameMode());
+        previewWrap.addView(reticleView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        sleepPlaceholderView = new TextView(this);
+        sleepPlaceholderView.setText("КАМЕРА\nВЫКЛ");
+        sleepPlaceholderView.setGravity(Gravity.CENTER);
+        sleepPlaceholderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        sleepPlaceholderView.setBackgroundColor(0xEE000000);
+        sleepPlaceholderView.setVisibility(View.GONE);
+        previewWrap.addView(sleepPlaceholderView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout statsCol = new LinearLayout(this);
+        statsCol.setOrientation(LinearLayout.VERTICAL);
+        previewAndStats.addView(statsCol, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout hexRow = new LinearLayout(this);
+        hexRow.setOrientation(LinearLayout.HORIZONTAL);
+        hexRow.setGravity(Gravity.CENTER_VERTICAL);
+        statsCol.addView(hexRow);
+
+        colorSwatchCircle = new View(this);
+        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        swLp.rightMargin = dp(8);
+        hexRow.addView(colorSwatchCircle, swLp);
+
+        hexBadgeView = new TextView(this);
+        hexBadgeView.setText(formatHex(lastDetectedR, lastDetectedG, lastDetectedB));
+        hexBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        hexBadgeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        hexRow.addView(hexBadgeView);
+
+        final int[][] demoPalette = new int[][]{
+                {255, 42, 133}, {0, 229, 255}, {124, 77, 255}, {0, 230, 118}, {255, 145, 0}
+        };
+        final int[] demoIdx = new int[]{0};
+        hexRow.setOnClickListener(v -> {
+            lastScanElapsedMs = SystemClock.elapsedRealtime();
+            onColorDetermined(lastDetectedR, lastDetectedG, lastDetectedB, true);
+        });
+        hexRow.setOnLongClickListener(v -> {
+            int[] c = demoPalette[demoIdx[0] % demoPalette.length];
+            demoIdx[0]++;
+            lastScanElapsedMs = SystemClock.elapsedRealtime();
+            onColorDetermined(c[0], c[1], c[2], true);
+            return true;
+        });
+
+        statusLineView = new TextView(this);
+        statusLineView.setText("Ожидание кадра...");
+        statusLineView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = dp(3);
+        statsCol.addView(statusLineView, stLp);
+
+        // Separate prominent button shown after Night Mode until user taps it
+        btnPcResumed = makeRedesignedButton("▶ Компьютер снова включен", 12.5f);
+        btnPcResumed.setVisibility(View.GONE);
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        prLp.topMargin = dp(8);
+        sensorCard.addView(btnPcResumed, prLp);
+        btnPcResumed.setOnClickListener(v -> resumeScanningAfterNight());
+
+        // Dedicated toggle button that smoothly slides/expands all redesigned action buttons
+        btnExpandDrawer = makeRedesignedButton("⊞ Панель кнопок  ▾", 12f);
+        LinearLayout.LayoutParams edLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        edLp.topMargin = dp(10);
+        sensorCard.addView(btnExpandDrawer, edLp);
+        btnExpandDrawer.setOnClickListener(v -> setDrawerExpanded(!drawerExpanded, true));
+
+        // Expandable Drawer Panel (hidden cleanly by default so clock screen stays uncluttered)
+        buttonsDrawer = new LinearLayout(this);
+        buttonsDrawer.setOrientation(LinearLayout.VERTICAL);
+        buttonsDrawer.setVisibility(drawerExpanded ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams drLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        drLp.topMargin = dp(8);
+        sensorCard.addView(buttonsDrawer, drLp);
+
+        // Row 1 inside drawer: Alarms, Timers, Night Mode, Brightness
+        LinearLayout dRow1 = new LinearLayout(this);
+        dRow1.setOrientation(LinearLayout.HORIZONTAL);
+        buttonsDrawer.addView(dRow1);
+
+        btnAlarms = makeActionChip("⏰ Буд.");
+        btnTimers = makeActionChip("⏱ Таймер");
+        btnNightMode = makeActionChip("🌙 Ночь");
+        btnBrightness = makeActionChip("☀ 72%");
+        addWeightedChip(dRow1, btnAlarms, true);
+        addWeightedChip(dRow1, btnTimers, true);
+        addWeightedChip(dRow1, btnNightMode, true);
+        addWeightedChip(dRow1, btnBrightness, false);
+
+        // Row 2 inside drawer: Power, Pause, Clean RAM, Root LED
+        LinearLayout dRow2 = new LinearLayout(this);
+        dRow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams dr2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dr2Lp.topMargin = dp(6);
+        buttonsDrawer.addView(dRow2, dr2Lp);
+
+        btnPowerMode = makeActionChip("⚡ Оптим.");
+        btnPauseCam = makeActionChip("⏸ Пауза");
+        btnCleanBg = makeActionChip("Очистка");
+        btnRootLed = makeActionChip("LED:Root");
+        addWeightedChip(dRow2, btnPowerMode, true);
+        addWeightedChip(dRow2, btnPauseCam, true);
+        addWeightedChip(dRow2, btnCleanBg, true);
+        addWeightedChip(dRow2, btnRootLed, false);
+
+        // Row 3 inside drawer: Clock Anim, Camera Lens, WB Lock, Scan Zone
+        LinearLayout dRow3 = new LinearLayout(this);
+        dRow3.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams dr3Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dr3Lp.topMargin = dp(6);
+        buttonsDrawer.addView(dRow3, dr3Lp);
+
+        btnAnimStyle = makeActionChip("Размытие");
+        btnCameraLens = makeActionChip("📷 Тыл");
+        btnWbLock = makeActionChip("ББ:Авто");
+        btnZone = makeActionChip("⛶ Центр");
+        addWeightedChip(dRow3, btnAnimStyle, true);
+        addWeightedChip(dRow3, btnCameraLens, true);
+        addWeightedChip(dRow3, btnWbLock, true);
+        addWeightedChip(dRow3, btnZone, false);
+
+        btnAnimStyle.setOnClickListener(v -> { bumpDrawerTimer(); showAnimStyleDialog(); });
+        btnPowerMode.setOnClickListener(v -> { bumpDrawerTimer(); showPowerDialog(); });
+        btnCleanBg.setOnClickListener(v -> { bumpDrawerTimer(); runManualCleanup(true); });
+        btnAlarms.setOnClickListener(v -> { bumpDrawerTimer(); openAlarmsDialog(); });
+        btnTimers.setOnClickListener(v -> { bumpDrawerTimer(); openTimersDialog(); });
+        btnNightMode.setOnClickListener(v -> { bumpDrawerTimer(); openNightModeDialog(); });
+        btnBrightness.setOnClickListener(v -> { bumpDrawerTimer(); openBrightnessDialog(); });
+
+        btnCameraLens.setOnClickListener(v -> {
+            bumpDrawerTimer();
+            toggleCameraLensInternal();
+        });
+        btnWbLock.setOnClickListener(v -> {
+            bumpDrawerTimer();
+            toggleWbInternal();
+        });
+        btnPauseCam.setOnClickListener(v -> {
+            bumpDrawerTimer();
+            togglePauseCamInternal();
+        });
+        btnZone.setOnClickListener(v -> {
+            bumpDrawerTimer();
+            toggleZoneInternal();
+        });
+        btnRootLed.setOnClickListener(v -> {
+            bumpDrawerTimer();
+            toggleRootLedInternal();
+        });
+
+        return mainColumns;
+    }
+
+    private View buildWeatherPage(WorkspaceConfig.WorkspacePage cfg) {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(14), dp(12), dp(14), dp(12));
+        styledSurfaceCards.add(container);
+
+        WeatherScreenViewRef ref = new WeatherScreenViewRef();
+
+        // Top row: Settlement picker button + Refresh button + source badge + optional mini clock
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        container.addView(topRow);
+
+        ref.cityBtn = makeRedesignedButton("📍 " + weatherController.getCityName() + " ▾", 13f);
+        ref.cityBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        themedHubButtons.add(ref.cityBtn);
+        ref.cityBtn.setOnClickListener(v -> SettingsDialogs.showCityPickerDialog(
+                this, weatherController, () -> refreshWeatherData(true)));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.rightMargin = dp(8);
+        topRow.addView(ref.cityBtn, cLp);
+
+        TextView btnRefresh = makeRedesignedButton("↻ Обновить", 12f);
+        btnRefresh.setPadding(dp(12), dp(8), dp(12), dp(8));
+        themedHubButtons.add(btnRefresh);
+        btnRefresh.setOnClickListener(v -> refreshWeatherData(true));
+        topRow.addView(btnRefresh);
+
+        View spacer = new View(this);
+        topRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        ref.metaBadge = new TextView(this);
+        ref.metaBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        themedSecondaryTexts.add(ref.metaBadge);
+        topRow.addView(ref.metaBadge);
+
+        if (cfg.showMiniClock) {
+            TextView mc = makeMiniClockView();
+            topRow.addView(mc);
+        }
+
+        // Middle Hero row: Big Weather Icon + Temp + Stats Card
+        LinearLayout midRow = new LinearLayout(this);
+        midRow.setOrientation(LinearLayout.HORIZONTAL);
+        midRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        mLp.topMargin = dp(8);
+        mLp.bottomMargin = dp(8);
+        container.addView(midRow, mLp);
+
+        LinearLayout leftHero = new LinearLayout(this);
+        leftHero.setOrientation(LinearLayout.HORIZONTAL);
+        leftHero.setGravity(Gravity.CENTER_VERTICAL);
+        leftHero.setPadding(dp(16), dp(10), dp(16), dp(10));
+        styledSubCards.add(leftHero);
+        LinearLayout.LayoutParams lhLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.1f);
+        lhLp.rightMargin = dp(10);
+        midRow.addView(leftHero, lhLp);
+
+        ref.bigIcon = new TextView(this);
+        ref.bigIcon.setText("🌤");
+        ref.bigIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f);
+        ref.bigIcon.setPadding(0, 0, dp(14), 0);
+        leftHero.addView(ref.bigIcon);
+
+        LinearLayout tempCol = new LinearLayout(this);
+        tempCol.setOrientation(LinearLayout.VERTICAL);
+        leftHero.addView(tempCol);
+
+        ref.bigTemp = new TextView(this);
+        ref.bigTemp.setText("--°");
+        ref.bigTemp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 42f);
+        ref.bigTemp.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
+        themedPrimaryTexts.add(ref.bigTemp);
+        tempCol.addView(ref.bigTemp);
+
+        ref.condText = new TextView(this);
+        ref.condText.setText("Загрузка погоды...");
+        ref.condText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        themedSecondaryTexts.add(ref.condText);
+        tempCol.addView(ref.condText);
+
+        LinearLayout rightStats = new LinearLayout(this);
+        rightStats.setOrientation(LinearLayout.VERTICAL);
+        rightStats.setGravity(Gravity.CENTER_VERTICAL);
+        rightStats.setPadding(dp(14), dp(10), dp(14), dp(10));
+        styledSubCards.add(rightStats);
+        midRow.addView(rightStats, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 0.9f));
+
+        ref.statsText = new TextView(this);
+        ref.statsText.setText("Ощущается: --°\nВлажность: --%\nВетер: -- км/ч");
+        ref.statsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        ref.statsText.setLineSpacing(dp(4), 1f);
+        themedPrimaryTexts.add(ref.statsText);
+        rightStats.addView(ref.statsText);
+
+        // Bottom 4-day forecast strip
+        ref.forecastRow = new LinearLayout(this);
+        ref.forecastRow.setOrientation(LinearLayout.HORIZONTAL);
+        container.addView(ref.forecastRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        weatherScreenRefs.add(ref);
+        return container;
+    }
+
+    private View buildControlsHubPage(WorkspaceConfig.WorkspacePage cfg) {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(14), dp(12), dp(14), dp(12));
+        styledSurfaceCards.add(container);
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        container.addView(hdr);
+
+        TextView title = new TextView(this);
+        title.setText(cfg.icon + " " + cfg.title);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        themedPrimaryTexts.add(title);
+        hdr.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnEditHere = makeRedesignedButton("✏ Редактор экранов", 11.5f);
+        btnEditHere.setPadding(dp(12), dp(6), dp(12), dp(6));
+        themedHubButtons.add(btnEditHere);
+        btnEditHere.setOnClickListener(v -> openMainSettings());
+        hdr.addView(btnEditHere);
+
+        if (cfg.showMiniClock) hdr.addView(makeMiniClockView());
+
+        if (!cfg.noteText.isEmpty()) {
+            TextView sub = new TextView(this);
+            sub.setText(cfg.noteText);
+            sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            themedSecondaryTexts.add(sub);
+            container.addView(sub);
+        }
+
+        // Hub Grid Rows (big tactile MD3 buttons)
+        LinearLayout g1 = new LinearLayout(this);
+        g1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams g1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        g1Lp.topMargin = dp(8);
+        container.addView(g1, g1Lp);
+
+        addHubCardButton(g1, "⏰ Будильники", "Расписание и сигнал", v -> openAlarmsDialog(), true);
+        addHubCardButton(g1, "⏱ Таймеры", "Обратный отсчёт", v -> openTimersDialog(), true);
+        addHubCardButton(g1, "🌙 Ночной режим", "2 графика + датчик", v -> openNightModeDialog(), true);
+        addHubCardButton(g1, "☀ Яркость", "Экран и авторежим", v -> openBrightnessDialog(), false);
+
+        LinearLayout g2 = new LinearLayout(this);
+        g2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams g2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        g2Lp.topMargin = dp(8);
+        container.addView(g2, g2Lp);
+
+        addHubCardButton(g2, "📡 Bluetooth", bleStripController.getSelectedName(), v -> openBluetoothPickerDialog(), true);
+        addHubCardButton(g2, "⚡ Питание", powerMode.label, v -> showPowerDialog(), true);
+        addHubCardButton(g2, "🧹 Очистка ОЗУ", "Root сброс фона", v -> runManualCleanup(true), true);
+        addHubCardButton(g2, "🖥 ПК / Wi-Fi IP", "Настройка ADB/LAN", v -> showPcIpDialog(), false);
+
+        if (cfg.showQuickPalette) {
+            LinearLayout swRow = new LinearLayout(this);
+            swRow.setOrientation(LinearLayout.HORIZONTAL);
+            swRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            swLp.topMargin = dp(8);
+            container.addView(swRow, swLp);
+
+            int[][] quickColors = new int[][]{
+                    {103, 80, 164}, {0, 229, 255}, {255, 42, 133}, {0, 230, 118}, {255, 145, 0}
+            };
+            String[] names = new String[]{"MD3 Фиол.", "Неон Циан", "Неон Пинк", "Изумруд", "Янтарь"};
+            for (int i = 0; i < quickColors.length; i++) {
+                final int[] c = quickColors[i];
+                TextView btn = makeRedesignedButton(names[i], 11f);
+                btn.setPadding(dp(6), dp(7), dp(6), dp(7));
+                themedHubButtons.add(btn);
+                btn.setOnClickListener(v -> {
+                    lastScanElapsedMs = SystemClock.elapsedRealtime();
+                    onColorDetermined(c[0], c[1], c[2], true);
+                });
+                LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (i < quickColors.length - 1) bp.rightMargin = dp(5);
+                swRow.addView(btn, bp);
+            }
+        }
+
+        btnHubPcResumed = makeRedesignedButton("▶ Компьютер снова включен", 12.5f);
+        btnHubPcResumed.setVisibility((pcResumeHold && (nightModeController == null || !nightModeController.isNightActive()))
+                ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams hpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hpLp.topMargin = dp(8);
+        btnHubPcResumed.setOnClickListener(v -> resumeScanningAfterNight());
+        container.addView(btnHubPcResumed, hpLp);
+
+        return container;
+    }
+
+    private View buildSystemMonitorPage(WorkspaceConfig.WorkspacePage cfg) {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(16), dp(14), dp(16), dp(14));
+        styledSurfaceCards.add(container);
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        container.addView(hdr);
+
+        TextView title = new TextView(this);
+        title.setText(cfg.icon + " " + cfg.title);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        themedPrimaryTexts.add(title);
+        hdr.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (cfg.showMiniClock) hdr.addView(makeMiniClockView());
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        styledSubCards.add(card);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        cLp.topMargin = dp(10);
+        container.addView(card, cLp);
+
+        sysMonitorInfoView = new TextView(this);
+        sysMonitorInfoView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        sysMonitorInfoView.setLineSpacing(dp(4), 1f);
+        themedPrimaryTexts.add(sysMonitorInfoView);
+        card.addView(sysMonitorInfoView);
+        updateSystemMonitorText();
+
+        return container;
+    }
+
+    private View buildCustomBoardPage(WorkspaceConfig.WorkspacePage cfg) {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(16), dp(14), dp(16), dp(14));
+        styledSurfaceCards.add(container);
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        container.addView(hdr);
+
+        TextView title = new TextView(this);
+        title.setText(cfg.icon + " " + cfg.title);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        themedPrimaryTexts.add(title);
+        hdr.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (cfg.showMiniClock) hdr.addView(makeMiniClockView());
+
+        LinearLayout noteCard = new LinearLayout(this);
+        noteCard.setOrientation(LinearLayout.VERTICAL);
+        noteCard.setGravity(Gravity.CENTER_VERTICAL);
+        noteCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        styledSubCards.add(noteCard);
+        LinearLayout.LayoutParams ncLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        ncLp.topMargin = dp(10);
+        container.addView(noteCard, ncLp);
+
+        TextView noteTxt = new TextView(this);
+        noteTxt.setText(cfg.noteText.isEmpty()
+                ? "Пользовательский экран. Нажмите «⚙ Настройки → Экраны», чтобы изменить текст или виджеты."
+                : cfg.noteText);
+        noteTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        themedPrimaryTexts.add(noteTxt);
+        noteCard.addView(noteTxt);
+
+        if (cfg.showQuickPalette) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.topMargin = dp(10);
+            container.addView(row, rLp);
+
+            TextView btnOpenSet = makeRedesignedButton("✏ Изменить этот экран", 12f);
+            themedHubButtons.add(btnOpenSet);
+            btnOpenSet.setOnClickListener(v -> openMainSettings());
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            bLp.rightMargin = dp(8);
+            row.addView(btnOpenSet, bLp);
+
+            TextView btnColorPick = makeRedesignedButton("🎨 Тест цвета стола", 12f);
+            themedHubButtons.add(btnColorPick);
+            btnColorPick.setOnClickListener(v -> {
+                lastScanElapsedMs = SystemClock.elapsedRealtime();
+                onColorDetermined(0, 229, 255, true);
+            });
+            row.addView(btnColorPick, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+
+        return container;
+    }
+
+    private void addHubCardButton(
+            LinearLayout row, String title, String sub, View.OnClickListener listener, boolean rightGap) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        styledSubCards.add(card);
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        themedPrimaryTexts.add(t);
+        card.addView(t);
+
+        TextView s = new TextView(this);
+        s.setText(sub);
+        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        themedSecondaryTexts.add(s);
+        card.addView(s);
+
+        card.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        if (rightGap) lp.rightMargin = dp(8);
+        row.addView(card, lp);
+    }
+
+    private TextView makeMiniClockView() {
+        TextView mc = new TextView(this);
+        mc.setText(fmtMiniClock.format(new Date()));
+        mc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        mc.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        mc.setPadding(dp(10), dp(3), dp(6), dp(3));
+        themedMiniClocks.add(mc);
+        return mc;
+    }
+
+    private void refreshWeatherData(boolean force) {
+        if (weatherController == null) return;
+        weatherController.refreshWeatherAsync(force, (data, err) -> bindAllWeatherViews());
+    }
+
+    private void bindAllWeatherViews() {
+        if (weatherController == null) return;
+        WeatherController.WeatherData d = weatherController.getLatestData();
+        if (d == null) return;
+
+        Md3Palette p = getEffectivePalette(currentPalette);
+        boolean nightOn = nightModeController != null && nightModeController.isNightActive();
+        boolean amoled = powerMode.amoledBlack || nightOn;
+        int subCardFill = amoled ? 0xFF0A0A0D : p.surfaceContainerHigh;
+
+        for (WeatherScreenViewRef ref : weatherScreenRefs) {
+            if (ref.cityBtn != null) {
+                ref.cityBtn.setText("📍 " + d.cityName + " ▾");
+            }
+            if (ref.metaBadge != null) {
+                ref.metaBadge.setText(d.sourceTag + " • " + d.updatedTime);
+            }
+            if (ref.bigIcon != null) {
+                ref.bigIcon.setText(WeatherController.iconForWmoCode(d.weatherCode, d.isDay));
+            }
+            if (ref.bigTemp != null) {
+                ref.bigTemp.setText(d.weatherCode < 0 ? "--°" : (Math.round(d.tempC) + "°C"));
+            }
+            if (ref.condText != null) {
+                ref.condText.setText(WeatherController.describeWmoCode(d.weatherCode, d.isDay)
+                        + (d.region.isEmpty() ? "" : " • " + d.region));
+            }
+            if (ref.statsText != null) {
+                if (d.weatherCode < 0) {
+                    ref.statsText.setText("Выберите город или проверьте сеть");
+                } else {
+                    ref.statsText.setText(String.format(Locale.US,
+                            "Ощущается: %d°C\nВлажность: %d%%\nВетер: %.0f км/ч",
+                            Math.round(d.feelsLikeC), d.humidityPct, d.windKmh));
+                }
+            }
+            if (ref.forecastRow != null) {
+                ref.forecastRow.removeAllViews();
+                List<WeatherController.DailyForecast> days = d.daily;
+                for (int i = 0; i < days.size(); i++) {
+                    WeatherController.DailyForecast df = days.get(i);
+                    LinearLayout card = new LinearLayout(this);
+                    card.setOrientation(LinearLayout.VERTICAL);
+                    card.setGravity(Gravity.CENTER);
+                    card.setPadding(dp(8), dp(6), dp(8), dp(6));
+                    styleCard(card, subCardFill, p.outlineVariant, 16f);
+
+                    TextView td = new TextView(this);
+                    td.setText(df.dayLabel + " " + WeatherController.iconForWmoCode(df.weatherCode, true));
+                    td.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    td.setTextColor(p.onSurface);
+                    td.setGravity(Gravity.CENTER);
+                    card.addView(td);
+
+                    TextView tt = new TextView(this);
+                    tt.setText(Math.round(df.minC) + "° / " + Math.round(df.maxC) + "°");
+                    tt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    tt.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                    tt.setTextColor(p.primary);
+                    tt.setGravity(Gravity.CENTER);
+                    card.addView(tt);
+
+                    LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    if (i < days.size() - 1) dpLp.rightMargin = dp(6);
+                    ref.forecastRow.addView(card, dpLp);
+                }
+            }
+        }
+    }
+
+    private void setDrawerExpanded(boolean expand, boolean animate) {
+        drawerExpanded = expand;
+        mainHandler.removeCallbacks(autoCollapseDrawerRunnable);
+        if (expand && workspaceConfig != null && workspaceConfig.autoCollapseDrawer) {
+            mainHandler.postDelayed(autoCollapseDrawerRunnable, 15_000L);
+        }
+        if (btnExpandDrawer != null) {
+            btnExpandDrawer.setText(expand ? "✕ Свернуть кнопки  ▴" : "⊞ Все кнопки  ▾");
+        }
+        if (buttonsDrawer == null) return;
+        buttonsDrawer.animate().cancel();
+        if (!animate) {
+            buttonsDrawer.setVisibility(expand ? View.VISIBLE : View.GONE);
+            buttonsDrawer.setAlpha(expand ? 1f : 0f);
+            buttonsDrawer.setTranslationY(0f);
+            return;
+        }
+        if (expand) {
+            buttonsDrawer.setVisibility(View.VISIBLE);
+            buttonsDrawer.setAlpha(0f);
+            buttonsDrawer.setTranslationY(dp(14));
+            buttonsDrawer.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(240L)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .setListener(null)
+                    .start();
+        } else {
+            buttonsDrawer.animate()
+                    .alpha(0f)
+                    .translationY(dp(10))
+                    .setDuration(180L)
+                    .setListener(new AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(Animator animation) {
+                            if (!drawerExpanded && buttonsDrawer != null) {
+                                buttonsDrawer.setVisibility(View.GONE);
+                                buttonsDrawer.setTranslationY(0f);
+                            }
+                        }
+                    })
+                    .start();
+        }
+    }
+
+    private void bumpDrawerTimer() {
+        mainHandler.removeCallbacks(autoCollapseDrawerRunnable);
+        if (drawerExpanded && workspaceConfig != null && workspaceConfig.autoCollapseDrawer) {
+            mainHandler.postDelayed(autoCollapseDrawerRunnable, 15_000L);
+        }
+    }
+
+    private void updateSystemMonitorText() {
+        if (sysMonitorInfoView == null) return;
+        SystemPowerManager.BatterySnapshot bat = SystemPowerManager.readBattery(this);
+        Runtime rt = Runtime.getRuntime();
+        long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+        long maxMb = rt.maxMemory() / (1024L * 1024L);
+        String camState = isScanningBlocked()
+                ? (pcResumeHold ? "Остановлена (ждёт кнопку ПК)" : "На паузе / Ночь")
+                : (powerMode.cameraSleepBetweenScans ? "Сон между сканами (" + (powerMode.scanIntervalMs / 1000L) + "с)" : "Активна (" + (powerMode.scanIntervalMs / 1000L) + "с)");
+        sysMonitorInfoView.setText(String.format(Locale.US,
+                "Версия: MD3 Ambient Sync v1.8.3\n"
+                        + "Питание: %s • %s (CPU cap %d МГц)\n"
+                        + "Память процесса: %d / %d МБ\n"
+                        + "Камера сканирования: %s\n"
+                        + "LED драйвер: %s • BLE: %s\n"
+                        + "ПК-канал: %s",
+                bat.formatCompact(),
+                powerMode.label,
+                powerMode.cpuMaxFreqKhz / 1000,
+                usedMb, maxMb,
+                camState,
+                ledController != null && ledController.isRootSysfsEnabled() ? "Root sysfs RGB" : "Notification",
+                bleStripController != null ? bleStripController.getSelectedName() : "-",
+                pcConnectedFlag ? "Подключён" : "Ожидание"
+        ));
+    }
+
     private TextView makePillTextView(String text, float sp, boolean bold) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTypeface(Typeface.create("sans-serif-medium", bold ? Typeface.BOLD : Typeface.NORMAL));
-        tv.setPadding(dp(8), dp(4), dp(8), dp(4));
+        tv.setPadding(dp(9), dp(5), dp(9), dp(5));
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        return tv;
+    }
+
+    private TextView makeRedesignedButton(String text, float sp) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tv.setPadding(dp(12), dp(10), dp(12), dp(10));
         tv.setGravity(Gravity.CENTER);
         tv.setSingleLine(true);
         return tv;
@@ -846,9 +1541,9 @@ public final class MainActivity extends Activity {
     private TextView makeActionChip(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tv.setPadding(dp(4), dp(7), dp(4), dp(7));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tv.setPadding(dp(2), dp(8), dp(2), dp(8));
         tv.setGravity(Gravity.CENTER);
         tv.setSingleLine(true);
         return tv;
@@ -874,7 +1569,7 @@ public final class MainActivity extends Activity {
         if (tv == null) return;
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(fill);
-        gd.setCornerRadius(dp(18));
+        gd.setCornerRadius(dp(16));
         gd.setStroke(dp(1), stroke);
         tv.setBackground(gd);
         tv.setTextColor(textColor);
@@ -903,21 +1598,50 @@ public final class MainActivity extends Activity {
                 && nightModeController.muteLightsAndCam;
     }
 
+    private boolean isScanningBlocked() {
+        boolean nightOn = nightModeController != null && nightModeController.isNightActive();
+        return cameraPaused || pcResumeHold || nightOn;
+    }
+
+    private void resumeScanningAfterNight() {
+        pcResumeHold = false;
+        prefs.edit().putBoolean("pc_resume_hold", false).apply();
+        if (!isScanningBlocked()) {
+            lastScanElapsedMs = 0L;
+            burstFrameCount = 0;
+            ultraSingleShotPending = powerMode.cameraSleepBetweenScans;
+            startCameraPipeline();
+        }
+        if (ledController != null && hasDetectedSample && !isNightMutingCamera()) {
+            ledController.applyColor(lastDetectedR, lastDetectedG, lastDetectedB, true);
+        }
+        if (statusLineView != null) {
+            statusLineView.setText("Сканирование возобновлено...");
+        }
+        syncToggleLabels();
+    }
+
     private void applyNightModeTransition() {
         SystemPowerManager.applyWindowBrightness(getWindow(), getEffectiveBrightness());
-        boolean muteNow = isNightMutingCamera();
-        if (muteNow) {
+        boolean nightOn = nightModeController != null && nightModeController.isNightActive();
+        if (nightOn) {
+            if (!pcResumeHold) {
+                pcResumeHold = true;
+                prefs.edit().putBoolean("pc_resume_hold", true).apply();
+            }
             mainHandler.removeCallbacks(ultraWakeRunnable);
             stopCameraPipeline(false);
-            if (ledController != null) ledController.muteTemporarily();
-            if (sleepPlaceholderView != null) {
-                sleepPlaceholderView.setVisibility(View.VISIBLE);
-                sleepPlaceholderView.setText("НОЧЬ\nВЫКЛ");
+            if (isNightMutingCamera() && ledController != null) {
+                ledController.muteTemporarily();
             }
-            if (previewTexture != null) previewTexture.setVisibility(View.GONE);
-            if (reticleView != null) reticleView.setVisibility(View.GONE);
             if (statusLineView != null) {
-                statusLineView.setText("🌙 " + nightModeController.getActiveReason());
+                statusLineView.setText("🌙 " + nightModeController.getActiveReason() + " • скан выкл");
+            }
+        } else if (pcResumeHold) {
+            mainHandler.removeCallbacks(ultraWakeRunnable);
+            stopCameraPipeline(false);
+            if (statusLineView != null) {
+                statusLineView.setText("Цвет зафиксирован • нажмите кнопку ниже");
             }
         } else {
             if (!cameraPaused && activityResumed) {
@@ -961,6 +1685,43 @@ public final class MainActivity extends Activity {
                 connected ? p.primary : p.outlineVariant);
     }
 
+    private void styleClockBackdropPlate(Md3Palette p, boolean amoled) {
+        if (clockPlateView == null || workspaceConfig == null) return;
+        if (!workspaceConfig.clockPlateEnabled) {
+            clockPlateView.setBackground(null);
+            return;
+        }
+        float radius = workspaceConfig.clockPlateRadiusDp;
+        GradientDrawable gd = new GradientDrawable();
+        gd.setCornerRadius(dp(radius));
+        switch (workspaceConfig.clockPlateStyle) {
+            case NEON_GLOW:
+                gd.setColor(amoled ? 0xE60B0A10 : 0xD815121F);
+                gd.setStroke(dp(2), p.primary);
+                break;
+            case GLASS_3D:
+                gd = new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{
+                                amoled ? 0xCC191722 : Color.argb(225, Color.red(p.surfaceContainerHigh), Color.green(p.surfaceContainerHigh), Color.blue(p.surfaceContainerHigh)),
+                                amoled ? 0xCC07070A : Color.argb(220, Color.red(p.surfaceContainerLow), Color.green(p.surfaceContainerLow), Color.blue(p.surfaceContainerLow))
+                        });
+                gd.setCornerRadius(dp(radius));
+                gd.setStroke(dp(1.5f), p.onSurfaceVariant);
+                break;
+            case AMOLED_CLEAN:
+                gd.setColor(0xFF07070A);
+                gd.setStroke(dp(1), p.outlineVariant);
+                break;
+            case TONAL_CARD:
+            default:
+                gd.setColor(amoled ? 0xFF0F0E16 : p.surfaceContainer);
+                gd.setStroke(dp(1.2f), p.primaryContainer);
+                break;
+        }
+        clockPlateView.setBackground(gd);
+    }
+
     private void applyPaletteVisuals(Md3Palette pBase) {
         Md3Palette p = getEffectivePalette(pBase);
         boolean nightOn = nightModeController != null && nightModeController.isNightActive();
@@ -974,15 +1735,24 @@ public final class MainActivity extends Activity {
         int cardMid = amoled ? 0xFF000000 : p.surfaceContainer;
         int pillFill = amoled ? 0xFF0B0A0F : p.secondaryContainer;
         int chipBase = amoled ? 0xFF0A0A0D : p.surfaceContainerHigh;
+        int borderStroke = (workspaceConfig != null && workspaceConfig.theaterDimClockOnly) ? 0x1AFFFFFF : p.outlineVariant;
 
-        styleCard(clockHeroCard, cardLow, p.outlineVariant, 28f);
-        styleCard(dateDayPill, pillFill, p.outlineVariant, 20f);
-        styleCard(sensorCard, cardMid, p.outlineVariant, 24f);
+        styleCard(clockHeroCard, cardLow, borderStroke, 28f);
+        styleClockBackdropPlate(p, amoled);
+        styleCard(dateDayPill, pillFill, borderStroke, 20f);
+        styleCard(sensorCard, cardMid, borderStroke, 24f);
+
+        for (View v : styledSurfaceCards) styleCard(v, cardLow, borderStroke, 26f);
+        for (View v : styledSubCards) styleCard(v, chipBase, borderStroke, 18f);
+        for (TextView t : themedPrimaryTexts) t.setTextColor(p.onSurface);
+        for (TextView t : themedSecondaryTexts) t.setTextColor(p.onSurfaceVariant);
+        for (TextView t : themedMiniClocks) t.setTextColor(p.primary);
+        for (TextView b : themedHubButtons) styleChip(b, p.primaryContainer, p.onPrimaryContainer, p.outlineVariant);
 
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         if (clockView != null) {
-            float mainSp = landscape ? 56f : 56f;
-            float secSp = landscape ? 48f : 46f;
+            float mainSp = landscape ? 52f : 50f;
+            float secSp = landscape ? 44f : 42f;
             clockView.setAppearance(mainSp, secSp, p.onSurface, p.primary, p.onSurfaceVariant);
         }
 
@@ -1001,6 +1771,7 @@ public final class MainActivity extends Activity {
             colorSwatchCircle.setBackground(circle);
         }
 
+        styleChip(btnTopSettings, p.secondaryContainer, p.onSecondaryContainer, p.primary);
         styleChip(batteryPillView,
                 amoled ? 0xFF0A0A0D : p.surfaceContainerHigh,
                 powerMode != SystemPowerManager.PowerMode.NORMAL ? p.primary : p.onSurface,
@@ -1010,6 +1781,14 @@ public final class MainActivity extends Activity {
 
         styleStatusBadge(bleStatusBadge, bleConnectedFlag);
         styleStatusBadge(pcStatusBadge, pcConnectedFlag);
+        if (workspacePager != null) updatePageTabSelection(workspacePager.getCurrentPage());
+
+        styleChip(btnPcResumed, p.primaryContainer, p.onPrimaryContainer, p.primary);
+        styleChip(btnHubPcResumed, p.primaryContainer, p.onPrimaryContainer, p.primary);
+        styleChip(btnExpandDrawer,
+                drawerExpanded ? p.secondaryContainer : p.primaryContainer,
+                drawerExpanded ? p.onSecondaryContainer : p.onPrimaryContainer,
+                p.primary);
 
         styleChip(btnAnimStyle, amoled ? chipBase : p.primaryContainer, p.primary, p.primary);
         styleChip(btnCameraLens, chipBase, p.onSurface, p.outlineVariant);
@@ -1046,6 +1825,8 @@ public final class MainActivity extends Activity {
         styleChip(btnAlertStop, 0xFF93002A, 0xFFFFFFFF, 0xFFFFB4AB);
     }
 
+    private long lastPaletteFrameMs = 0L;
+
     private void animateToColor(int r, int g, int b) {
         final Md3Palette start = currentPalette;
         final Md3Palette end = Md3Palette.fromSeed(r, g, b);
@@ -1053,17 +1834,30 @@ public final class MainActivity extends Activity {
                 || (nightModeController != null && nightModeController.isNightActive())) {
             currentPalette = end;
             applyPaletteVisuals(currentPalette);
+            bindAllWeatherViews();
             return;
         }
         if (paletteAnimator != null) paletteAnimator.cancel();
 
+        lastPaletteFrameMs = 0L;
         paletteAnimator = ValueAnimator.ofFloat(0f, 1f);
-        paletteAnimator.setDuration(420L);
+        paletteAnimator.setDuration(280L);
         paletteAnimator.setInterpolator(new DecelerateInterpolator());
         paletteAnimator.addUpdateListener(anim -> {
             float t = (float) anim.getAnimatedValue();
+            long nowMs = SystemClock.uptimeMillis();
+            if (t < 0.99f && (nowMs - lastPaletteFrameMs) < 42L) return;
+            lastPaletteFrameMs = nowMs;
             currentPalette = Md3Palette.lerp(start, end, t);
             applyPaletteVisuals(currentPalette);
+        });
+        paletteAnimator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                currentPalette = end;
+                applyPaletteVisuals(currentPalette);
+                bindAllWeatherViews();
+            }
         });
         paletteAnimator.start();
     }
@@ -1077,6 +1871,11 @@ public final class MainActivity extends Activity {
         if (clockView != null) {
             clockView.updateTime(h, m, s);
         }
+        Date now = cal.getTime();
+        String mini = fmtMiniClock.format(now);
+        for (TextView mc : themedMiniClocks) {
+            mc.setText(mini);
+        }
 
         if (alarmTimerManager != null) {
             alarmTimerManager.evaluateSecondTick(cal);
@@ -1085,7 +1884,6 @@ public final class MainActivity extends Activity {
             nightModeController.evaluate(cal, true);
         }
 
-        Date now = cal.getTime();
         if (dateView != null) dateView.setText(fmtDate.format(now));
         if (dayView != null) {
             String d = fmtDay.format(now);
@@ -1097,13 +1895,20 @@ public final class MainActivity extends Activity {
 
         if (batteryPillView != null) {
             SystemPowerManager.BatterySnapshot bat = SystemPowerManager.readBattery(this);
-            batteryPillView.setText(bat.formatCompact() + " • " + powerMode.label);
+            batteryPillView.setText(bat.formatCompact() + " • " + powerMode.shortLabel);
         }
 
         updateLiveToolsBadges(cal);
+        if (sysMonitorInfoView != null && workspacePager != null) {
+            List<WorkspaceConfig.WorkspacePage> ep = workspaceConfig.getEnabledPages();
+            int cp = workspacePager.getCurrentPage();
+            if (cp >= 0 && cp < ep.size() && ep.get(cp).type == WorkspaceConfig.ScreenType.SYSTEM_MONITOR) {
+                updateSystemMonitorText();
+            }
+        }
 
         long nowMs = SystemClock.elapsedRealtime();
-        if (statusLineView != null && !cameraPaused && !isNightMutingCamera()) {
+        if (statusLineView != null && !isScanningBlocked()) {
             if (!cleanupInfoBanner.isEmpty() && nowMs < cleanupInfoUntilMs) {
                 statusLineView.setText(cleanupInfoBanner);
             } else if (lastScanElapsedMs > 0L) {
@@ -1122,9 +1927,9 @@ public final class MainActivity extends Activity {
             }
         }
 
-        // Gentle OLED pixel shift every 60s
+        // Gentle OLED pixel shift every 60s when enabled
         burnInStep++;
-        if (clockHeroCard != null && (burnInStep % 60) == 0) {
+        if (clockHeroCard != null && workspaceConfig != null && workspaceConfig.burnInShiftEnabled && (burnInStep % 60) == 0) {
             int phase = (burnInStep / 60) % 4;
             float dx = (phase == 1) ? 2f : (phase == 3 ? -2f : 0f);
             float dy = (phase == 2) ? 2f : 0f;
@@ -1185,35 +1990,138 @@ public final class MainActivity extends Activity {
                         ? ExpressiveViews.ClockAnimStyle.FADE
                         : animStyle;
         if (btnAnimStyle != null) btnAnimStyle.setText(animStyle.label);
-        if (btnCameraLens != null) btnCameraLens.setText(useFrontCamera ? "Фронт" : "Тыл");
+        if (btnCameraLens != null) btnCameraLens.setText(useFrontCamera ? "📷 Фронт" : "📷 Тыл");
         if (btnWbLock != null) btnWbLock.setText(fixedDaylightWb ? "ББ:Фикс" : "ББ:Авто");
-        if (btnZone != null) btnZone.setText(analyzer.isFullFrameMode() ? "Вся" : "Центр");
-        if (btnPowerMode != null) btnPowerMode.setText(powerMode.shortLabel);
+        if (btnZone != null) btnZone.setText(analyzer.isFullFrameMode() ? "⛶ Вся" : "⛶ Центр");
+        if (btnPowerMode != null) btnPowerMode.setText("⚡ " + powerMode.shortLabel);
         if (btnRootLed != null) btnRootLed.setText(ledController.isRootSysfsEnabled() ? "LED:Root" : "LED:Ув");
-        if (btnPauseCam != null) btnPauseCam.setText(cameraPaused ? "Пуск" : "Пауза");
+        if (btnPauseCam != null) btnPauseCam.setText(cameraPaused ? "▶ Пуск" : "⏸ Пауза");
         if (clockView != null) clockView.setAnimationStyle(effectiveAnim);
 
-        boolean nightMuted = isNightMutingCamera();
-        boolean showPreview = powerMode.previewVisible && !nightMuted;
+        boolean nightOn = nightModeController != null && nightModeController.isNightActive();
+        boolean scanBlocked = isScanningBlocked();
+        boolean showPreview = powerMode.previewVisible && !scanBlocked;
         if (previewTexture != null) previewTexture.setVisibility(showPreview ? View.VISIBLE : View.GONE);
         if (reticleView != null) reticleView.setVisibility(showPreview ? View.VISIBLE : View.GONE);
         if (sleepPlaceholderView != null) {
             sleepPlaceholderView.setVisibility(showPreview ? View.GONE : View.VISIBLE);
-            if (nightMuted) {
+            if (nightOn) {
                 sleepPlaceholderView.setText("НОЧЬ\nВЫКЛ");
+            } else if (pcResumeHold) {
+                sleepPlaceholderView.setText("ЖДУ\nПК");
             } else {
                 sleepPlaceholderView.setText(powerMode == SystemPowerManager.PowerMode.OPTIMAL ? "КАМЕРА\nВЫКЛ" : "СОН\n10с");
             }
         }
+        int resumeVis = (pcResumeHold && !nightOn) ? View.VISIBLE : View.GONE;
+        if (btnPcResumed != null) btnPcResumed.setVisibility(resumeVis);
+        if (btnHubPcResumed != null) btnHubPcResumed.setVisibility(resumeVis);
+        if (btnExpandDrawer != null) {
+            btnExpandDrawer.setText(drawerExpanded ? "✕ Свернуть кнопки  ▴" : "⊞ Все кнопки  ▾");
+        }
         updateLiveToolsBadges(Calendar.getInstance());
         applyPaletteVisuals(currentPalette);
+    }
+
+    private void toggleCameraLensInternal() {
+        useFrontCamera = !useFrontCamera;
+        prefs.edit().putBoolean("front_cam", useFrontCamera).apply();
+        syncToggleLabels();
+        stopCameraPipeline(true);
+        if (!isScanningBlocked()) startCameraPipeline();
+    }
+
+    private void toggleWbInternal() {
+        fixedDaylightWb = !fixedDaylightWb;
+        prefs.edit().putBoolean("fixed_wb", fixedDaylightWb).apply();
+        syncToggleLabels();
+        applyCameraSessionSettings();
+    }
+
+    private void toggleZoneInternal() {
+        boolean next = !analyzer.isFullFrameMode();
+        analyzer.setFullFrameMode(next);
+        if (reticleView != null) reticleView.setFullFrame(next);
+        syncToggleLabels();
+    }
+
+    private void toggleRootLedInternal() {
+        boolean next = !ledController.isRootSysfsEnabled();
+        ledController.setRootSysfsEnabled(next);
+        prefs.edit().putBoolean("root_led", next).apply();
+        syncToggleLabels();
+        if (!isNightMutingCamera()) {
+            ledController.applyColor(lastDetectedR, lastDetectedG, lastDetectedB, true);
+        }
+    }
+
+    private void togglePauseCamInternal() {
+        cameraPaused = !cameraPaused;
+        syncToggleLabels();
+        mainHandler.removeCallbacks(ultraWakeRunnable);
+        if (cameraPaused) {
+            stopCameraPipeline(false);
+            if (statusLineView != null) statusLineView.setText("Пауза • " + formatHex(lastDetectedR, lastDetectedG, lastDetectedB));
+        } else if (!isScanningBlocked()) {
+            lastScanElapsedMs = 0L;
+            burstFrameCount = 0;
+            ultraSingleShotPending = powerMode.cameraSleepBetweenScans;
+            startCameraPipeline();
+        }
+    }
+
+    private void openMainSettings() {
+        SettingsDialogs.showMainSettingsDialog(this, new SettingsDialogs.SettingsHost() {
+            @Override public WorkspaceConfig getWorkspaceConfig() { return workspaceConfig; }
+            @Override public WeatherController getWeatherController() { return weatherController; }
+            @Override public ExpressiveViews.ClockAnimStyle getClockAnimStyle() { return animStyle; }
+            @Override public void setClockAnimStyle(ExpressiveViews.ClockAnimStyle style) {
+                animStyle = style;
+                prefs.edit().putString("clock_anim", style.name()).apply();
+                syncToggleLabels();
+            }
+            @Override public SystemPowerManager.PowerMode getPowerMode() { return powerMode; }
+            @Override public void setPowerMode(SystemPowerManager.PowerMode mode) {
+                powerMode = mode;
+                prefs.edit().putString("power_mode", powerMode.name()).apply();
+                applyPowerModeVisualsAndSystem(true);
+            }
+            @Override public boolean isBootAutostart() { return bootPrefs.getBoolean("boot_autostart", true); }
+            @Override public void setBootAutostart(boolean enabled) { bootPrefs.edit().putBoolean("boot_autostart", enabled).apply(); }
+            @Override public boolean isFrontCamera() { return useFrontCamera; }
+            @Override public void toggleCameraLens() { toggleCameraLensInternal(); }
+            @Override public boolean isFixedWb() { return fixedDaylightWb; }
+            @Override public void toggleWb() { toggleWbInternal(); }
+            @Override public boolean isFullFrameZone() { return analyzer.isFullFrameMode(); }
+            @Override public void toggleZone() { toggleZoneInternal(); }
+            @Override public boolean isRootLed() { return ledController.isRootSysfsEnabled(); }
+            @Override public void toggleRootLed() { toggleRootLedInternal(); }
+            @Override public boolean isPcResumeHold() { return pcResumeHold; }
+            @Override public void triggerPcResumed() { resumeScanningAfterNight(); }
+            @Override public void onVisualSettingsChanged() {
+                if (workspacePager != null) workspacePager.setSwipeAnimStyle(workspaceConfig.swipeAnimStyle);
+                applyPaletteVisuals(currentPalette);
+            }
+            @Override public void onWorkspacesChanged() {
+                int cur = workspacePager != null ? workspacePager.getCurrentPage() : 0;
+                rebuildWorkspacePages(cur);
+            }
+            @Override public void onWeatherCityPicked() { refreshWeatherData(true); }
+            @Override public void openNightMode() { openNightModeDialog(); }
+            @Override public void openBrightness() { openBrightnessDialog(); }
+            @Override public void openAlarms() { openAlarmsDialog(); }
+            @Override public void openTimers() { openTimersDialog(); }
+            @Override public void openBlePicker() { openBluetoothPickerDialog(); }
+            @Override public void openPcIp() { showPcIpDialog(); }
+            @Override public void runCleanup() { runManualCleanup(true); }
+        });
     }
 
     private void applyPowerModeVisualsAndSystem(boolean restartCamera) {
         SystemPowerManager.applyWindowBrightness(getWindow(), getEffectiveBrightness());
         SystemPowerManager.applyRootPowerProfile(powerMode);
         syncToggleLabels();
-        if (restartCamera && !cameraPaused && !isNightMutingCamera()) {
+        if (restartCamera && !isScanningBlocked()) {
             mainHandler.removeCallbacks(ultraWakeRunnable);
             stopCameraPipeline(true);
             lastScanElapsedMs = 0L;
@@ -1250,24 +2158,11 @@ public final class MainActivity extends Activity {
 
     private void openBrightnessDialog() {
         FeatureDialogs.showBrightnessDialog(this, new FeatureDialogs.BrightnessHost() {
-            @Override
-            public boolean isCustomBrightnessEnabled() {
-                return customBrightnessEnabled;
-            }
-            @Override
-            public float getCustomBrightness() {
-                return customBrightnessValue;
-            }
-            @Override
-            public float getProfileDefaultBrightness() {
-                return powerMode.screenBrightness;
-            }
-            @Override
-            public boolean isNightModeActive() {
-                return nightModeController != null && nightModeController.isNightActive();
-            }
-            @Override
-            public void onBrightnessUpdated(boolean customEnabled, float customBrightness) {
+            @Override public boolean isCustomBrightnessEnabled() { return customBrightnessEnabled; }
+            @Override public float getCustomBrightness() { return customBrightnessValue; }
+            @Override public float getProfileDefaultBrightness() { return powerMode.screenBrightness; }
+            @Override public boolean isNightModeActive() { return nightModeController != null && nightModeController.isNightActive(); }
+            @Override public void onBrightnessUpdated(boolean customEnabled, float customBrightness) {
                 customBrightnessEnabled = customEnabled;
                 customBrightnessValue = customBrightness;
                 prefs.edit()
@@ -1287,14 +2182,8 @@ public final class MainActivity extends Activity {
 
     private void openAlarmsDialog() {
         FeatureDialogs.showAlarmsDialog(this, alarmTimerManager, new FeatureDialogs.AlarmHost() {
-            @Override
-            public void onAlarmsChanged() {
-                syncToggleLabels();
-            }
-            @Override
-            public void onTestRing() {
-                alarmTimerManager.triggerExternalAlarmById(-999L, "Проверка звука будильника");
-            }
+            @Override public void onAlarmsChanged() { syncToggleLabels(); }
+            @Override public void onTestRing() { alarmTimerManager.triggerExternalAlarmById(-999L, "Проверка звука будильника"); }
         });
     }
 
@@ -1331,7 +2220,7 @@ public final class MainActivity extends Activity {
         String[] items = new String[]{
                 "Обычный — полный MD3, живое превью, 1401MHz, скан 3с",
                 "Эко — AMOLED #000, яркость 14%, превью низк.FPS, 787MHz, скан 3с",
-                "Самый оптимальный — без превью, камера выкл между сканами (15с), яркость 72%, 787MHz, ±10% / на ПК >15%",
+                "Самый оптимальный — без превью, камера выкл (15с), яркость 72%, ±10% / ПК >15%",
                 "Супер-Эко — AMOLED #000, яркость 6%, без превью (сон 10с), 600MHz"
         };
         int checked = powerMode.ordinal();
@@ -1386,7 +2275,7 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    // ==================== Camera2 Continuous / Eco Burst Pipeline ====================
+    // ==================== Camera2 Pipeline ====================
 
     private boolean hasCameraPermission() {
         return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
@@ -1419,7 +2308,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startCameraPipeline() {
-        if (exiting || !activityResumed || cameraPaused || isNightMutingCamera()) return;
+        if (exiting || !activityResumed || isScanningBlocked()) return;
         if (!hasCameraPermission()) {
             requestNeededPermissions();
             return;
@@ -1434,7 +2323,7 @@ public final class MainActivity extends Activity {
 
     private void openCameraOnCamThread() {
         synchronized (camLock) {
-            if (exiting || !activityResumed || cameraPaused || isNightMutingCamera()
+            if (exiting || !activityResumed || isScanningBlocked()
                     || cameraOpening || cameraDevice != null) {
                 return;
             }
@@ -1458,7 +2347,8 @@ public final class MainActivity extends Activity {
                     public void onOpened(CameraDevice camera) {
                         synchronized (camLock) {
                             cameraOpening = false;
-                            if (exiting || !activityResumed || cameraPaused || isNightMutingCamera()) {
+                            cameraErrorRetries = 0;
+                            if (exiting || !activityResumed || isScanningBlocked()) {
                                 try { camera.close(); } catch (Exception ignored) {}
                                 return;
                             }
@@ -1483,9 +2373,19 @@ public final class MainActivity extends Activity {
                             try { camera.close(); } catch (Exception ignored) {}
                             if (cameraDevice == camera) cameraDevice = null;
                         }
-                        mainHandler.post(() -> {
-                            if (statusLineView != null) statusLineView.setText("Ошибка камеры (" + error + ")");
-                        });
+                        if (!exiting && activityResumed && !isScanningBlocked() && cameraErrorRetries < 3) {
+                            cameraErrorRetries++;
+                            mainHandler.post(() -> {
+                                if (statusLineView != null) {
+                                    statusLineView.setText("Повтор камеры (" + cameraErrorRetries + "/3)...");
+                                }
+                            });
+                            mainHandler.postDelayed(() -> startCameraPipeline(), 1400L);
+                        } else {
+                            mainHandler.post(() -> {
+                                if (statusLineView != null) statusLineView.setText("Ошибка камеры (" + error + ")");
+                            });
+                        }
                     }
                 }, camHandler);
             } catch (SecurityException | CameraAccessException | IllegalStateException e) {
@@ -1570,7 +2470,6 @@ public final class MainActivity extends Activity {
                     targets.add(previewSurface);
                 }
             } else {
-                // Legacy Qualcomm Camera2 HAL works reliably when paired with a silent offscreen SurfaceTexture
                 if (dummyPreviewSurface != null) {
                     try { dummyPreviewSurface.release(); } catch (Exception ignored) {}
                 }
@@ -1599,12 +2498,11 @@ public final class MainActivity extends Activity {
                 boolean sleepAfterSample = false;
                 try {
                     img = reader.acquireLatestImage();
-                    if (img != null && !cameraPaused && !exiting) {
+                    if (img != null && !isScanningBlocked() && !exiting) {
                         long now = SystemClock.elapsedRealtime();
                         if (powerMode.cameraSleepBetweenScans) {
                             if (ultraSingleShotPending) {
                                 burstFrameCount++;
-                                // Let camera AE settle across first 2 frames (~250ms) then take frame 3 and sleep
                                 if (burstFrameCount >= 3) {
                                     ultraSingleShotPending = false;
                                     lastScanElapsedMs = now;
@@ -1624,12 +2522,14 @@ public final class MainActivity extends Activity {
                     stopCameraPipeline(false);
                     mainHandler.post(() -> {
                         if (sleepPlaceholderView != null && !powerMode.previewVisible) {
-                            sleepPlaceholderView.setText(isNightMutingCamera()
+                            boolean nOn = nightModeController != null && nightModeController.isNightActive();
+                            sleepPlaceholderView.setText(nOn
                                     ? "НОЧЬ\nВЫКЛ"
-                                    : (powerMode == SystemPowerManager.PowerMode.OPTIMAL ? "КАМЕРА\nВЫКЛ" : "СОН\n10с"));
+                                    : (pcResumeHold ? "ЖДУ\nПК"
+                                    : (powerMode == SystemPowerManager.PowerMode.OPTIMAL ? "КАМЕРА\nВЫКЛ" : "СОН\n10с")));
                         }
                         mainHandler.removeCallbacks(ultraWakeRunnable);
-                        if (!isNightMutingCamera()) {
+                        if (!isScanningBlocked()) {
                             mainHandler.postDelayed(ultraWakeRunnable, powerMode.scanIntervalMs);
                         }
                     });
@@ -1643,7 +2543,7 @@ public final class MainActivity extends Activity {
                         @Override
                         public void onConfigured(CameraCaptureSession session) {
                             synchronized (camLock) {
-                                if (exiting || cameraDevice == null || cameraDevice != expectedDevice || !activityResumed || cameraPaused) {
+                                if (exiting || cameraDevice == null || cameraDevice != expectedDevice || !activityResumed || isScanningBlocked()) {
                                     try { session.close(); } catch (Exception ignored) {}
                                     return;
                                 }
@@ -1700,13 +2600,12 @@ public final class MainActivity extends Activity {
     }
 
     private void onColorDetermined(final int r, final int g, final int b, final boolean manual) {
-        if (!manual && isNightMutingCamera()) return;
+        if (!manual && isScanningBlocked()) return;
         if (powerMode == SystemPowerManager.PowerMode.OPTIMAL) {
             double localDiffPct = hasDetectedSample
                     ? calcColorDiffPercent(r, g, b, lastDetectedR, lastDetectedG, lastDetectedB)
                     : 100.0;
 
-            // Step 1: 10% sensor noise tolerance on the phone itself
             if (!manual && hasDetectedSample && localDiffPct <= 10.0) {
                 lastOptimalStatusText = String.format(Locale.US, "Погр. %.0f%% (≤10%%)", localDiffPct);
                 mainHandler.post(() -> {
@@ -1721,7 +2620,6 @@ public final class MainActivity extends Activity {
             ledController.applyColor(r, g, b, manual);
             bleStripController.setColor(r, g, b);
 
-            // Step 2: App asks itself how different this is from the last color sent to PC (>15% rule)
             double pcDiffPct = (lastPcSentR >= 0)
                     ? calcColorDiffPercent(r, g, b, lastPcSentR, lastPcSentG, lastPcSentB)
                     : 100.0;
@@ -1756,7 +2654,6 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        // Standard stop behavior for NORMAL / ECO / ULTRA
         lastOptimalStatusText = "";
         double dist = 999.0;
         if (lastSyncedR >= 0) {
