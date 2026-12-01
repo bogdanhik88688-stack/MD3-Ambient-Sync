@@ -19,7 +19,10 @@ import android.widget.TextView;
 import java.util.List;
 
 /**
- * Unified Settings hub, Screen Editor, and Weather Settlement Picker for v1.8.3.
+ * Unified Settings hub for v2.1.8:
+ * - Design selector (Material Design 3 Expressive vs Liquid Glass) + Winter Snow
+ * - Sync Source switcher (Camera / PC Music / OpenRGB + Nollie + BLE without scanning)
+ * - Clock & Screen Editor + Gemini AI & Private DNS quick settings
  */
 public final class SettingsDialogs {
     private SettingsDialogs() {}
@@ -33,6 +36,8 @@ public final class SettingsDialogs {
         void setPowerMode(SystemPowerManager.PowerMode mode);
         boolean isBootAutostart();
         void setBootAutostart(boolean enabled);
+        boolean isKioskIsolation();
+        void setKioskIsolation(boolean enabled);
         boolean isFrontCamera();
         void toggleCameraLens();
         boolean isFixedWb();
@@ -44,6 +49,7 @@ public final class SettingsDialogs {
         boolean isPcResumeHold();
         void triggerPcResumed();
         void onVisualSettingsChanged();
+        void onSyncSourceChanged();
         void onWorkspacesChanged();
         void onWeatherCityPicked();
         void openNightMode();
@@ -52,6 +58,8 @@ public final class SettingsDialogs {
         void openTimers();
         void openBlePicker();
         void openPcIp();
+        void openVoiceSettings();
+        void openDnsSettings();
         void runCleanup();
     }
 
@@ -59,7 +67,6 @@ public final class SettingsDialogs {
         final WorkspaceConfig ws = host.getWorkspaceConfig();
         final LinearLayout root = createContainer(act);
 
-        // Top 3 section tabs inside Settings
         LinearLayout tabRow = new LinearLayout(act);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
@@ -67,9 +74,9 @@ public final class SettingsDialogs {
         trLp.bottomMargin = dp(act, 10);
         root.addView(tabRow, trLp);
 
-        final TextView tabLook = makeBtn(act, "🎨 Часы и Вид", true);
+        final TextView tabLook = makeBtn(act, "🎨 Дизайн и Вид", true);
         final TextView tabScreens = makeBtn(act, "📱 Экраны", false);
-        final TextView tabHardware = makeBtn(act, "⚙ Железо+", false);
+        final TextView tabHardware = makeBtn(act, "⚙ Источник / ИИ", false);
         LinearLayout.LayoutParams tLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tLp1.rightMargin = dp(act, 6);
         LinearLayout.LayoutParams tLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -84,7 +91,7 @@ public final class SettingsDialogs {
 
         final int[] activeTab = new int[]{0};
         final AlertDialog dialog = new AlertDialog.Builder(act)
-                .setTitle("⚙ Настройки MD3 Ambient Sync")
+                .setTitle("⚙ Настройки MD3 Ambient Sync v2.1.8.5")
                 .setView(wrapScroll(act, root))
                 .setPositiveButton("Готово", null)
                 .create();
@@ -119,6 +126,53 @@ public final class SettingsDialogs {
             final WorkspaceConfig ws,
             LinearLayout body,
             final Runnable rerender) {
+        body.addView(makeSectionTitle(act, "Выбор дизайна интерфейса (v2.1.8.5 ❄)"));
+        LinearLayout designRow = new LinearLayout(act);
+        designRow.setOrientation(LinearLayout.HORIZONTAL);
+        WorkspaceConfig.UiDesignStyle[] dStyles = WorkspaceConfig.UiDesignStyle.values();
+        for (int i = 0; i < dStyles.length; i++) {
+            final WorkspaceConfig.UiDesignStyle ds = dStyles[i];
+            TextView b = makeBtn(act, ds.label, ws.designStyle == ds);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < dStyles.length - 1) lp.rightMargin = dp(act, 6);
+            b.setOnClickListener(v -> {
+                ws.designStyle = ds;
+                ws.saveSettings();
+                host.onVisualSettingsChanged();
+                rerender.run();
+            });
+            designRow.addView(b, lp);
+        }
+        body.addView(designRow);
+
+        CheckBox chkSnow = makeCheck(act, "❄ Зимне-весёлый снегопад на фоне", ws.winterSnowEnabled);
+        chkSnow.setOnCheckedChangeListener((bv, chk) -> {
+            ws.winterSnowEnabled = chk;
+            ws.saveSettings();
+            host.onVisualSettingsChanged();
+        });
+        body.addView(chkSnow);
+
+        final TextView glassLbl = makeSubText(act, "Прозрачность / блик стекла: " + ws.glassIntensityPct + "%");
+        body.addView(glassLbl);
+        SeekBar glassSeek = new SeekBar(act);
+        glassSeek.setMax(70); // 30..100%
+        glassSeek.setProgress(Math.max(0, ws.glassIntensityPct - 30));
+        glassSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                ws.glassIntensityPct = 30 + p;
+                glassLbl.setText("Прозрачность / блик стекла: " + ws.glassIntensityPct + "%");
+                if (fromUser) {
+                    ws.saveSettings();
+                    host.onVisualSettingsChanged();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        body.addView(glassSeek);
+
         body.addView(makeSectionTitle(act, "Анимация смены цифр часов"));
         final ExpressiveViews.ClockAnimStyle[] cStyles = ExpressiveViews.ClockAnimStyle.values();
         LinearLayout rowA = new LinearLayout(act);
@@ -142,7 +196,7 @@ public final class SettingsDialogs {
         LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rbLp.topMargin = dp(act, 6);
-        rbLp.bottomMargin = dp(act, 12);
+        rbLp.bottomMargin = dp(act, 10);
         body.addView(rowB, rbLp);
 
         body.addView(makeSectionTitle(act, "Подложка под часы на главном экране"));
@@ -184,7 +238,7 @@ public final class SettingsDialogs {
         final TextView radiusLbl = makeSubText(act, "Скругление подложки: " + ws.clockPlateRadiusDp + "dp");
         body.addView(radiusLbl);
         SeekBar radSeek = new SeekBar(act);
-        radSeek.setMax(30); // 10..40 dp
+        radSeek.setMax(30);
         radSeek.setProgress(Math.max(0, ws.clockPlateRadiusDp - 10));
         radSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -228,7 +282,7 @@ public final class SettingsDialogs {
             LinearLayout body,
             final Runnable rerender) {
         body.addView(makeSubText(act,
-                "Настраивайте порядок, видимость и содержимое экранов при свайпе. Верхняя панель всегда остаётся неподвижной."));
+                "Настраивайте порядок и содержимое экранов (код-экраны можно также создавать и пушить прямо с ПК!)."));
 
         List<WorkspaceConfig.WorkspacePage> pages = ws.getAllPages();
         for (int i = 0; i < pages.size(); i++) {
@@ -331,6 +385,36 @@ public final class SettingsDialogs {
             LinearLayout body,
             final AlertDialog parentDialog,
             final Runnable rerender) {
+        body.addView(makeSectionTitle(act, "Источник синхронизации подсветки (или откл. скана):"));
+        WorkspaceConfig.SyncSourceMode[] sModes = WorkspaceConfig.SyncSourceMode.values();
+        for (final WorkspaceConfig.SyncSourceMode sm : sModes) {
+            TextView b = makeBtn(act, sm.label, ws.syncSourceMode == sm);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(act, 5);
+            b.setOnClickListener(v -> {
+                ws.syncSourceMode = sm;
+                ws.saveSettings();
+                host.onSyncSourceChanged();
+                rerender.run();
+            });
+            body.addView(b, lp);
+        }
+
+        body.addView(makeSectionTitle(act, "Gemini AI (модели API) & Частный DNS (xbox-dns.ru)"));
+        LinearLayout aiRow = new LinearLayout(act);
+        aiRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView bVoice = makeBtn(act, "🎙 Gemini & Модели", true);
+        TextView bDns = makeBtn(act, "🌐 Частный DNS", true);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        l1.rightMargin = dp(act, 6);
+        aiRow.addView(bVoice, l1);
+        aiRow.addView(bDns, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(aiRow);
+
+        bVoice.setOnClickListener(v -> { parentDialog.dismiss(); host.openVoiceSettings(); });
+        bDns.setOnClickListener(v -> { parentDialog.dismiss(); host.openDnsSettings(); });
+
         body.addView(makeSectionTitle(act, "Питание и камера"));
         LinearLayout row1 = new LinearLayout(act);
         row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -370,6 +454,10 @@ public final class SettingsDialogs {
         CheckBox chkBoot = makeCheck(act, "Автозапуск при старте телефона + очистка фона", host.isBootAutostart());
         chkBoot.setOnCheckedChangeListener((bv, c) -> host.setBootAutostart(c));
         body.addView(chkBoot);
+
+        CheckBox chkKiosk = makeCheck(act, "🛡 Киоск-изоляция (скрыть SystemUI, блок. экран и мусор до Выхода)", host.isKioskIsolation());
+        chkKiosk.setOnCheckedChangeListener((bv, c) -> host.setKioskIsolation(c));
+        body.addView(chkKiosk);
 
         CheckBox chkBurn = makeCheck(act, "Защита AMOLED (плавный микро-сдвиг пикселей)", ws.burnInShiftEnabled);
         chkBurn.setOnCheckedChangeListener((bv, c) -> {
@@ -443,10 +531,18 @@ public final class SettingsDialogs {
         etNote.setText(page.noteText);
         box.addView(etNote);
 
+        final EditText etCode = new EditText(act);
+        if (page.type == WorkspaceConfig.ScreenType.CODE_WIDGET) {
+            etCode.setHint("HTML / CSS / JS код");
+            etCode.setTextColor(0xFFFFFFFF);
+            etCode.setText(page.htmlCode);
+            box.addView(etCode);
+        }
+
         final String[] chosenIcon = new String[]{page.icon};
         LinearLayout iconRow = new LinearLayout(act);
         iconRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] icons = new String[]{"🕒", "🌤", "🎛", "⚡", "✨", "🎵", "💡", "📌"};
+        String[] icons = new String[]{"🕒", "🌤", "🎙", "🎛", "⚡", "❄", "🎵", "🧩"};
         final TextView[] iconBtns = new TextView[icons.length];
         for (int i = 0; i < icons.length; i++) {
             final String ic = icons[i];
@@ -492,6 +588,9 @@ public final class SettingsDialogs {
                     String t = etTitle.getText().toString().trim();
                     if (!t.isEmpty()) page.title = t;
                     page.noteText = etNote.getText().toString().trim();
+                    if (page.type == WorkspaceConfig.ScreenType.CODE_WIDGET) {
+                        page.htmlCode = etCode.getText().toString();
+                    }
                     page.icon = chosenIcon[0];
                     page.showMiniClock = chkMiniClock.isChecked();
                     page.showQuickPalette = chkPalette.isChecked();
@@ -511,6 +610,8 @@ public final class SettingsDialogs {
         LinearLayout box = createContainer(act);
         final WorkspaceConfig.ScreenType[] types = new WorkspaceConfig.ScreenType[]{
                 WorkspaceConfig.ScreenType.CUSTOM_BOARD,
+                WorkspaceConfig.ScreenType.MUSIC_VOICE,
+                WorkspaceConfig.ScreenType.CODE_WIDGET,
                 WorkspaceConfig.ScreenType.SYSTEM_MONITOR,
                 WorkspaceConfig.ScreenType.WEATHER,
                 WorkspaceConfig.ScreenType.CONTROLS_HUB
@@ -684,7 +785,7 @@ public final class SettingsDialogs {
         tv.setText(txt);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        tv.setTextColor(0xFFD0BCFF);
+        tv.setTextColor(0xFF7CEEFF);
         tv.setPadding(0, dp(act, 8), 0, dp(act, 5));
         return tv;
     }
@@ -725,8 +826,8 @@ public final class SettingsDialogs {
     private static void styleBtn(Activity act, TextView tv, boolean active) {
         GradientDrawable gd = new GradientDrawable();
         gd.setCornerRadius(dp(act, 14));
-        gd.setColor(active ? 0xFF4F378B : 0x22FFFFFF);
-        gd.setStroke(dp(act, 1), active ? 0xFFD0BCFF : 0x44FFFFFF);
+        gd.setColor(active ? 0xFF285C73 : 0x22FFFFFF);
+        gd.setStroke(dp(act, 1), active ? 0xFF7CEEFF : 0x44FFFFFF);
         tv.setBackground(gd);
         tv.setTextColor(active ? 0xFFFFFFFF : 0xFFE6E1E5);
     }
@@ -734,8 +835,8 @@ public final class SettingsDialogs {
     private static void styleCardItem(Activity act, View v, boolean active) {
         GradientDrawable gd = new GradientDrawable();
         gd.setCornerRadius(dp(act, 16));
-        gd.setColor(active ? 0x246750A4 : 0x10FFFFFF);
-        gd.setStroke(dp(act, 1), active ? 0xFF9E86D8 : 0x33FFFFFF);
+        gd.setColor(active ? 0x24337A99 : 0x10FFFFFF);
+        gd.setStroke(dp(act, 1), active ? 0xFF7CEEFF : 0x33FFFFFF);
         v.setBackground(gd);
     }
 

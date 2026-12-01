@@ -13,6 +13,9 @@ import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -25,11 +28,11 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Custom MD3 Expressive visual elements:
- * 1) AmbientBackdropView: dynamic radial glow matching room/PC backlight
- * 2) LedIndicatorView: simulated RGB hardware diode dome
- * 3) ReticleOverlayView: sampling crosshair over camera viewfinder
- * 4) ExpressiveClockView + AnimatedDigitView: HH:mm:ss with per-digit transition animations (Blur default)
+ * Custom visual engine for MD3 Ambient Sync v2.1.8:
+ * 1) AmbientBackdropView: MD3 radial glow OR Liquid Glass frosted caustic orbs + gentle winter snow
+ * 2) LiquidGlassHelper: multi-layer translucent specular glass drawables for cards & chips
+ * 3) VoiceOrbView: animated pulsing orb + reactive audio bars for Gemini AI wake-up & speech
+ * 4) LedIndicatorView, ReticleOverlayView, ExpressiveClockView + AnimatedDigitView
  */
 public final class ExpressiveViews {
     private ExpressiveViews() {}
@@ -63,7 +66,163 @@ public final class ExpressiveViews {
         }
     }
 
+    public static final class LiquidGlassHelper {
+        private LiquidGlassHelper() {}
+
+        public static Drawable buildSurfaceDrawable(
+                int fillColor, int strokeColor, int primaryAccent,
+                float radiusPx, float strokePx, boolean liquidGlass, boolean amoled, int glassPct) {
+            if (!liquidGlass || amoled) {
+                GradientDrawable gd = new GradientDrawable();
+                gd.setColor(fillColor);
+                gd.setCornerRadius(radiusPx);
+                gd.setStroke(Math.max(1, Math.round(strokePx)), strokeColor);
+                return gd;
+            }
+            float intensity = Math.max(0.3f, Math.min(1f, glassPct / 100f));
+            int topAlpha = Math.round(78 * intensity);
+            int midAlpha = Math.round(44 * intensity);
+            int botAlpha = Math.round(58 * intensity);
+            int r = Color.red(primaryAccent);
+            int g = Color.green(primaryAccent);
+            int b = Color.blue(primaryAccent);
+
+            int topColor = Color.argb(topAlpha, Math.min(255, r / 3 + 170), Math.min(255, g / 3 + 185), Math.min(255, b / 3 + 195));
+            int midColor = Color.argb(midAlpha, Color.red(fillColor) / 2 + 30, Color.green(fillColor) / 2 + 42, Color.blue(fillColor) / 2 + 56);
+            int botColor = Color.argb(botAlpha, Math.max(8, r / 4), Math.max(14, g / 4), Math.max(24, b / 4));
+
+            GradientDrawable glassBody = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[]{topColor, midColor, botColor});
+            glassBody.setCornerRadius(radiusPx);
+            int rimStroke = Color.argb(Math.round(145 * intensity), 210, 245, 255);
+            glassBody.setStroke(Math.max(1, Math.round(strokePx * 1.25f)), rimStroke);
+
+            GradientDrawable innerSpec = new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{Color.argb(Math.round(36 * intensity), 255, 255, 255), Color.TRANSPARENT});
+            innerSpec.setCornerRadius(Math.max(2f, radiusPx - strokePx));
+
+            LayerDrawable layers = new LayerDrawable(new Drawable[]{glassBody, innerSpec});
+            int inset = Math.max(1, Math.round(strokePx));
+            layers.setLayerInset(1, inset, inset, inset, inset);
+            return layers;
+        }
+    }
+
+    public static final class VoiceOrbView extends View {
+        private final Paint auraPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint orbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        private float phase = 0f;
+        private float energy = 0.1f;
+        private boolean active = false;
+        private int accentColor = 0xFF7CEEFF;
+        private ValueAnimator pulseAnim;
+
+        public VoiceOrbView(Context ctx) {
+            super(ctx);
+            rimPaint.setStyle(Paint.Style.STROKE);
+            rimPaint.setStrokeWidth(ctx.getResources().getDisplayMetrics().density * 1.8f);
+            rimPaint.setColor(0xBBFFFFFF);
+        }
+
+        public void setAppearance(int accentColor) {
+            this.accentColor = accentColor;
+            invalidate();
+        }
+
+        public void setActiveState(boolean isActive, float level01) {
+            this.active = isActive;
+            this.energy = Math.max(0.08f, Math.min(1f, level01));
+            if (isActive && pulseAnim == null) {
+                pulseAnim = ValueAnimator.ofFloat(0f, (float) (Math.PI * 2.0));
+                pulseAnim.setDuration(1400L);
+                pulseAnim.setRepeatCount(ValueAnimator.INFINITE);
+                pulseAnim.addUpdateListener(a -> {
+                    phase = (float) a.getAnimatedValue();
+                    invalidate();
+                });
+                pulseAnim.start();
+            } else if (!isActive && pulseAnim != null) {
+                pulseAnim.cancel();
+                pulseAnim = null;
+                this.energy = 0.08f;
+                invalidate();
+            } else {
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            if (pulseAnim != null) {
+                pulseAnim.cancel();
+                pulseAnim = null;
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float maxR = Math.min(cx, cy) * 0.92f;
+            int r = Color.red(accentColor);
+            int g = Color.green(accentColor);
+            int b = Color.blue(accentColor);
+
+            float waveBoost = active ? (0.82f + 0.18f * (float) Math.sin(phase * 2.0f) + energy * 0.18f) : 0.62f;
+            float auraR = Math.min(maxR, maxR * 0.72f * waveBoost + maxR * 0.2f);
+            auraPaint.setShader(new RadialGradient(
+                    cx, cy, Math.max(4f, auraR),
+                    new int[]{Color.argb(active ? 190 : 90, r, g, b), Color.argb(0, r, g, b)},
+                    new float[]{0.15f, 1f},
+                    Shader.TileMode.CLAMP));
+            canvas.drawCircle(cx, cy, auraR, auraPaint);
+
+            float orbR = maxR * (active ? (0.48f + energy * 0.09f) : 0.44f);
+            orbPaint.setShader(new RadialGradient(
+                    cx - orbR * 0.25f, cy - orbR * 0.25f, Math.max(4f, orbR * 1.25f),
+                    new int[]{0xFFE6FAFF, accentColor, Color.rgb(Math.max(12, r / 3), Math.max(20, g / 3), Math.max(36, b / 2))},
+                    new float[]{0f, 0.55f, 1f},
+                    Shader.TileMode.CLAMP));
+            canvas.drawCircle(cx, cy, orbR, orbPaint);
+            canvas.drawCircle(cx, cy, orbR, rimPaint);
+
+            // Animated mini voice spectrum bars across center
+            int bars = 7;
+            float totalW = orbR * 1.15f;
+            float barW = totalW / (bars * 1.7f);
+            float stepX = totalW / bars;
+            float startX = cx - totalW * 0.5f + barW * 0.35f;
+            barPaint.setColor(active ? 0xFFFFFFFF : 0xCCFFFFFF);
+            for (int i = 0; i < bars; i++) {
+                float norm = 0.35f + 0.65f * Math.abs((float) Math.sin(phase * 2.2f + i * 0.85f));
+                float bh = active
+                        ? Math.max(barW * 1.6f, orbR * (0.28f + energy * 0.62f) * norm)
+                        : Math.max(barW * 1.5f, orbR * (i % 2 == 0 ? 0.22f : 0.36f));
+                float bx = startX + i * stepX;
+                rect.set(bx, cy - bh * 0.5f, bx + barW, cy + bh * 0.5f);
+                canvas.drawRoundRect(rect, barW * 0.5f, barW * 0.5f, barPaint);
+            }
+        }
+    }
+
     public static final class AnimatedDigitView extends FrameLayout {
+        private static volatile boolean lowOverheadEffects = false;
+
+        public static void setLowOverheadEffects(boolean lowOverhead) {
+            lowOverheadEffects = lowOverhead;
+        }
+
         private final TextView layerA;
         private final TextView layerB;
         private boolean activeIsA = true;
@@ -165,8 +324,6 @@ public final class ExpressiveViews {
 
                 switch (activeStyle) {
                     case BLUR: {
-                        // Outgoing blurs out & fades away; incoming clarifies smoothly out of blur
-                        // Keep GPU blur radius lightweight (<= 7dp) so Adreno 305 renders smoothly
                         float outBlur = 6.5f * density * t;
                         float inBlur = 7.5f * density * (1f - t);
                         applyBlur(outView, outBlur);
@@ -258,6 +415,9 @@ public final class ExpressiveViews {
         }
 
         private void applyBlur(TextView tv, float radiusPx) {
+            if (lowOverheadEffects) {
+                return;
+            }
             if (Build.VERSION.SDK_INT >= 31) {
                 if (radiusPx > 0.6f) {
                     tv.setRenderEffect(RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP));
@@ -287,9 +447,6 @@ public final class ExpressiveViews {
         }
     }
 
-    /**
-     * Full HH:mm:ss clock strip with individually animated digits for hours, minutes, and seconds.
-     */
     public static final class ExpressiveClockView extends LinearLayout {
         private final AnimatedDigitView[] digits = new AnimatedDigitView[6];
         private final TextView colonHm;
@@ -367,7 +524,6 @@ public final class ExpressiveViews {
                     digits[i].setDigit(chars[i]);
                 }
             }
-            // Subtle breathing pulse on separators aligned with seconds
             float alpha = (second % 2 == 0) ? 1.0f : 0.45f;
             colonHm.animate().alpha(alpha).setDuration(240L).start();
             colonMs.animate().alpha(alpha).setDuration(240L).start();
@@ -377,13 +533,34 @@ public final class ExpressiveViews {
     public static final class AmbientBackdropView extends View {
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private int bgColor = 0xFF141218;
-        private int seedColor = 0xFF6750A4;
+        private final Paint orb2Paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint snowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final android.graphics.Rect dstRect = new android.graphics.Rect();
+        private android.graphics.Bitmap cachedBgBitmap;
+        private boolean cachedLg = true;
+
+        private int bgColor = 0xFF0E1520;
+        private int seedColor = 0xFF00D4FF;
         private boolean amoledBlack = false;
+        private boolean liquidGlass = true;
+        private boolean snowEnabled = true;
         private int lastW = -1, lastH = -1, lastSeed = 0;
+
+        private final float[] snowX = new float[14];
+        private final float[] snowY = new float[14];
+        private final float[] snowR = new float[14];
+        private final float[] snowV = new float[14];
 
         public AmbientBackdropView(Context ctx) {
             super(ctx);
+            snowPaint.setColor(0x9CEBF9FF);
+            for (int i = 0; i < snowX.length; i++) {
+                snowX[i] = ((i * 73 + 11) % 100) / 100f;
+                snowY[i] = ((i * 37 + 19) % 100) / 100f;
+                snowR[i] = (1.6f + (i % 4) * 0.75f) * ctx.getResources().getDisplayMetrics().density;
+                snowV[i] = 0.0052f + (i % 5) * 0.0016f;
+            }
         }
 
         public void setAmoledBlack(boolean black) {
@@ -393,10 +570,35 @@ public final class ExpressiveViews {
             }
         }
 
+        public void setLiquidGlass(boolean lg) {
+            if (this.liquidGlass != lg) {
+                this.liquidGlass = lg;
+                this.lastSeed = 0;
+                invalidate();
+            }
+        }
+
+        public void setSnowEnabled(boolean snow) {
+            if (this.snowEnabled != snow) {
+                this.snowEnabled = snow;
+                invalidate();
+            }
+        }
+
         public void setColors(int backgroundColor, int detectedSeedColor) {
             this.bgColor = backgroundColor;
             this.seedColor = detectedSeedColor;
             this.lastSeed = 0;
+            invalidate();
+        }
+
+        public void advanceSnowFrame() {
+            if (!snowEnabled || amoledBlack) return;
+            for (int i = 0; i < snowY.length; i++) {
+                snowY[i] += snowV[i];
+                snowX[i] += (float) Math.sin(snowY[i] * 10f + i) * 0.0012f;
+                if (snowY[i] > 1.03f) snowY[i] = -0.02f;
+            }
             invalidate();
         }
 
@@ -412,26 +614,50 @@ public final class ExpressiveViews {
                 return;
             }
 
-            bgPaint.setColor(bgColor);
-            canvas.drawRect(0f, 0f, w, h, bgPaint);
-
-            if (w != lastW || h != lastH || seedColor != lastSeed) {
+            if (cachedBgBitmap == null || w != lastW || h != lastH || seedColor != lastSeed || liquidGlass != cachedLg) {
                 lastW = w;
                 lastH = h;
                 lastSeed = seedColor;
-                int c0 = Color.argb(105, Color.red(seedColor), Color.green(seedColor), Color.blue(seedColor));
-                int c1 = Color.argb(36, Color.red(seedColor), Color.green(seedColor), Color.blue(seedColor));
-                int c2 = Color.argb(0, Color.red(seedColor), Color.green(seedColor), Color.blue(seedColor));
+                cachedLg = liquidGlass;
+                int bw = 256;
+                int bh = Math.max(96, Math.round(256f * h / (float) w));
+                if (cachedBgBitmap == null || cachedBgBitmap.getWidth() != bw || cachedBgBitmap.getHeight() != bh) {
+                    if (cachedBgBitmap != null) cachedBgBitmap.recycle();
+                    cachedBgBitmap = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+                }
+                Canvas bc = new Canvas(cachedBgBitmap);
+                int r = Color.red(seedColor), g = Color.green(seedColor), b = Color.blue(seedColor);
+                bgPaint.setColor(liquidGlass ? Color.rgb(
+                        Math.max(8, r / 10 + 10),
+                        Math.max(14, g / 10 + 16),
+                        Math.max(24, b / 9 + 26)) : bgColor);
+                bc.drawRect(0f, 0f, bw, bh, bgPaint);
                 glowPaint.setShader(new RadialGradient(
-                        w * 0.5f,
-                        h * 0.28f,
-                        Math.max(w, h) * 0.72f,
-                        new int[]{c0, c1, c2},
+                        bw * (liquidGlass ? 0.25f : 0.5f),
+                        bh * (liquidGlass ? 0.18f : 0.28f),
+                        Math.max(bw, bh) * 0.72f,
+                        new int[]{Color.argb(liquidGlass ? 135 : 105, r, g, b), Color.argb(42, r, g, b), 0},
                         new float[]{0f, 0.45f, 1f},
-                        Shader.TileMode.CLAMP
-                ));
+                        Shader.TileMode.CLAMP));
+                bc.drawRect(0f, 0f, bw, bh, glowPaint);
+                if (liquidGlass) {
+                    orb2Paint.setShader(new RadialGradient(
+                            bw * 0.82f, bh * 0.85f, Math.max(bw, bh) * 0.58f,
+                            new int[]{Color.argb(115, 110, 225, 255), Color.argb(35, 165, 140, 255), 0},
+                            new float[]{0f, 0.48f, 1f},
+                            Shader.TileMode.CLAMP));
+                    bc.drawRect(0f, 0f, bw, bh, orb2Paint);
+                }
             }
-            canvas.drawRect(0f, 0f, w, h, glowPaint);
+            dstRect.set(0, 0, w, h);
+            canvas.drawBitmap(cachedBgBitmap, null, dstRect, bmpPaint);
+
+            if (snowEnabled) {
+                for (int i = 0; i < snowX.length; i++) {
+                    snowPaint.setAlpha(110 + (i % 4) * 32);
+                    canvas.drawCircle(snowX[i] * w, snowY[i] * h, snowR[i], snowPaint);
+                }
+            }
         }
     }
 
@@ -440,7 +666,7 @@ public final class ExpressiveViews {
         private final Paint shellPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint corePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private int ledColor = 0xFF6750A4;
+        private int ledColor = 0xFF00D4FF;
         private boolean locked = false;
 
         public LedIndicatorView(Context ctx) {
@@ -472,16 +698,13 @@ public final class ExpressiveViews {
                     cx, cy, maxR,
                     new int[]{Color.argb(haloAlpha, r, g, b), Color.argb(0, r, g, b)},
                     new float[]{0.2f, 1f},
-                    Shader.TileMode.CLAMP
-            ));
+                    Shader.TileMode.CLAMP));
             canvas.drawCircle(cx, cy, maxR, haloPaint);
 
             float diodeR = maxR * 0.48f;
             canvas.drawCircle(cx, cy, diodeR + dp(2f), shellPaint);
-
             corePaint.setColor(Color.argb(innerAlpha, r, g, b));
             canvas.drawCircle(cx, cy, diodeR, corePaint);
-
             canvas.drawCircle(cx - diodeR * 0.28f, cy - diodeR * 0.28f, diodeR * 0.26f, shinePaint);
         }
 

@@ -41,6 +41,9 @@ public final class NotificationLedController {
     private Process suProcess = null;
     private BufferedWriter suWriter = null;
     private boolean suFailed = false;
+    private long lastSuFailMs = 0L;
+    private boolean notifPosted = false;
+    private boolean secLowpowerCleared = false;
     private String activeModeLabel = "Аппаратный LED (sysfs)";
 
     private static final class LedTarget {
@@ -98,11 +101,19 @@ public final class NotificationLedController {
             lastNotifyMs = now;
 
             boolean wroteSysfs = tryUpdateHardwareSysfs(r, g, b);
-            postNotificationLed(r, g, b, rgb);
-
             if (wroteSysfs) {
-                activeModeLabel = "Аппаратный LED (root sysfs)";
+                // Critical for Samsung AN30259A: posting a notification light while screen is ON
+                // triggers Android's Light HAL (`led_blink 0x00000000 0 0`), immediately turning the LED OFF!
+                if (notifPosted && nm != null) {
+                    try { nm.cancel(NOTIFICATION_ID); } catch (Exception ignored) {}
+                    notifPosted = false;
+                }
+                activeModeLabel = (sysfsTarget != null && sysfsTarget.kind == LedTarget.Kind.SAMSUNG_SEC_LED)
+                        ? "Аппаратный LED (sec/sysfs 0..255)"
+                        : "Аппаратный LED (root sysfs)";
             } else {
+                postNotificationLed(r, g, b, rgb);
+                notifPosted = true;
                 activeModeLabel = "Notification LED + Экранный LED";
             }
         });
@@ -111,41 +122,40 @@ public final class NotificationLedController {
     public void muteTemporarily() {
         workerHandler.post(() -> {
             lastColor = 0;
-            if (nm != null) {
-                nm.cancel(NOTIFICATION_ID);
+            if (notifPosted && nm != null) {
+                try { nm.cancel(NOTIFICATION_ID); } catch (Exception ignored) {}
+                notifPosted = false;
             }
             if (sysfsTarget != null && sysfsTarget.kind == LedTarget.Kind.RGB_BRIGHTNESS) {
                 writeRgbBatch(sysfsTarget.pathR, "0", sysfsTarget.pathG, "0", sysfsTarget.pathB, "0");
-            } else if (sysfsTarget != null && sysfsTarget.pathBlink != null) {
-                writeLedValue(sysfsTarget.pathBlink, "0x000000 0 0");
+            } else if (sysfsTarget != null) {
+                if (sysfsTarget.pathR != null && sysfsTarget.pathG != null && sysfsTarget.pathB != null) {
+                    writeRgbBatch(sysfsTarget.pathR, "0", sysfsTarget.pathG, "0", sysfsTarget.pathB, "0");
+                }
+                if (sysfsTarget.pathBlink != null) {
+                    writeLedValue(sysfsTarget.pathBlink, "0x00000000 0 0");
+                }
             }
         });
     }
 
     public void turnOff() {
         workerHandler.post(() -> {
-            if (nm != null) {
-                nm.cancel(NOTIFICATION_ID);
+            if (notifPosted && nm != null) {
+                try { nm.cancel(NOTIFICATION_ID); } catch (Exception ignored) {}
+                notifPosted = false;
             }
             if (sysfsTarget != null && sysfsTarget.kind == LedTarget.Kind.RGB_BRIGHTNESS) {
-                writeLedValue(sysfsTarget.pathR, "0");
-                writeLedValue(sysfsTarget.pathG, "0");
-                writeLedValue(sysfsTarget.pathB, "0");
-            } else if (sysfsTarget != null && sysfsTarget.pathBlink != null) {
-                writeLedValue(sysfsTarget.pathBlink, "0x000000 0 0");
+                writeRgbBatch(sysfsTarget.pathR, "0", sysfsTarget.pathG, "0", sysfsTarget.pathB, "0");
+            } else if (sysfsTarget != null) {
+                if (sysfsTarget.pathR != null && sysfsTarget.pathG != null && sysfsTarget.pathB != null) {
+                    writeRgbBatch(sysfsTarget.pathR, "0", sysfsTarget.pathG, "0", sysfsTarget.pathB, "0");
+                }
+                if (sysfsTarget.pathBlink != null) {
+                    writeLedValue(sysfsTarget.pathBlink, "0x00000000 0 0");
+                }
             }
-            if (suWriter != null) {
-                try {
-                    suWriter.write("exit\n");
-                    suWriter.flush();
-                    suWriter.close();
-                } catch (Exception ignored) {}
-                suWriter = null;
-            }
-            if (suProcess != null) {
-                try { suProcess.destroy(); } catch (Exception ignored) {}
-                suProcess = null;
-            }
+            resetSuProcess();
             workerThread.quitSafely();
         });
     }
@@ -208,7 +218,25 @@ public final class NotificationLedController {
         if (sysfsDiscovered) return;
         sysfsDiscovered = true;
 
-        // 1. Verified working on GT-I9300I Android 14: /sys/class/leds/led_{r,g,b}/brightness (max_brightness=40)
+        // 1. Prefer Samsung /sys/class/sec/led/led_{r,g,b} first on Galaxy S3 Duos (AN30259A):
+        //    drives full 0..255 current registers directly instead of 0..40 clamped /sys/class/leds/led_{r,g,b}.
+        File secBlink = new File("/sys/class/sec/led/led_blink");
+        File secR = new File("/sys/class/sec/led/led_r");
+        File secG = new File("/sys/class/sec/led/led_g");
+        File secB = new File("/sys/class/sec/led/led_b");
+        if (secR.exists() && secG.exists() && secB.exists()) {
+            sysfsTarget = new LedTarget(
+                    LedTarget.Kind.SAMSUNG_SEC_LED,
+                    secR.getAbsolutePath(),
+                    secG.getAbsolutePath(),
+                    secB.getAbsolutePath(),
+                    secBlink.exists() ? secBlink.getAbsolutePath() : null,
+                    255, 255, 255
+            );
+            return;
+        }
+
+        // 2. Generic Linux RGB LED class nodes fallback
         String[][] pairs = {
                 {"/sys/class/leds/led_r", "/sys/class/leds/led_g", "/sys/class/leds/led_b"},
                 {"/sys/class/leds/red", "/sys/class/leds/green", "/sys/class/leds/blue"},
@@ -231,18 +259,12 @@ public final class NotificationLedController {
             }
         }
 
-        // 2. Fallback: Samsung virtual sec led nodes
-        File secBlink = new File("/sys/class/sec/led/led_blink");
-        File secR = new File("/sys/class/sec/led/led_r");
-        File secG = new File("/sys/class/sec/led/led_g");
-        File secB = new File("/sys/class/sec/led/led_b");
-        if (secBlink.exists() || (secR.exists() && secG.exists() && secB.exists())) {
+        // 3. Fallback: Samsung led_blink only
+        if (secBlink.exists()) {
             sysfsTarget = new LedTarget(
                     LedTarget.Kind.SAMSUNG_SEC_LED,
-                    secR.exists() ? secR.getAbsolutePath() : null,
-                    secG.exists() ? secG.getAbsolutePath() : null,
-                    secB.exists() ? secB.getAbsolutePath() : null,
-                    secBlink.exists() ? secBlink.getAbsolutePath() : null,
+                    null, null, null,
+                    secBlink.getAbsolutePath(),
                     255, 255, 255
             );
         }
@@ -266,6 +288,19 @@ public final class NotificationLedController {
         return Math.max(1, Math.min(maxVal, scaled));
     }
 
+    private static int[] scaleHuePreservingVisible(int r, int g, int b, int maxR, int maxG, int maxB) {
+        int maxCh = Math.max(r, Math.max(g, b));
+        if (maxCh <= 4) return new int[]{0, 0, 0};
+        // Perceptual gamma lift on overall intensity so dim ambient colors remain visibly glowing on S3 LED
+        double targetMax = Math.max(maxCh, Math.round(Math.pow(maxCh / 255.0, 0.65) * 255.0));
+        if (targetMax < 56.0) targetMax = 56.0;
+        double gain = targetMax / maxCh;
+        int sr = r <= 3 ? 0 : Math.max(1, Math.min(maxR, (int) Math.round((r * gain / 255.0) * maxR)));
+        int sg = g <= 3 ? 0 : Math.max(1, Math.min(maxG, (int) Math.round((g * gain / 255.0) * maxG)));
+        int sb = b <= 3 ? 0 : Math.max(1, Math.min(maxB, (int) Math.round((b * gain / 255.0) * maxB)));
+        return new int[]{sr, sg, sb};
+    }
+
     private boolean tryUpdateHardwareSysfs(int r, int g, int b) {
         discoverSysfsTarget();
         if (sysfsTarget == null) return false;
@@ -280,15 +315,25 @@ public final class NotificationLedController {
                     sysfsTarget.pathB, String.valueOf(sb)
             );
         } else if (sysfsTarget.kind == LedTarget.Kind.SAMSUNG_SEC_LED) {
+            if (!secLowpowerCleared && rootSysfsEnabled) {
+                secLowpowerCleared = true;
+                File lp = new File("/sys/class/sec/led/led_lowpower");
+                if (lp.exists()) {
+                    writeLedValue(lp.getAbsolutePath(), "0");
+                }
+            }
             if (sysfsTarget.pathR != null && sysfsTarget.pathG != null && sysfsTarget.pathB != null) {
-                if (writeRgbBatch(sysfsTarget.pathR, String.valueOf(r),
-                        sysfsTarget.pathG, String.valueOf(g),
-                        sysfsTarget.pathB, String.valueOf(b))) {
+                int[] scaled = scaleHuePreservingVisible(r, g, b, sysfsTarget.maxR, sysfsTarget.maxG, sysfsTarget.maxB);
+                if (writeRgbBatch(
+                        sysfsTarget.pathR, String.valueOf(scaled[0]),
+                        sysfsTarget.pathG, String.valueOf(scaled[1]),
+                        sysfsTarget.pathB, String.valueOf(scaled[2]))) {
                     return true;
                 }
             }
             if (sysfsTarget.pathBlink != null) {
-                String cmd = String.format("0x%02X%02X%02X 5000 0", r, g, b);
+                int[] scaled = scaleHuePreservingVisible(r, g, b, 255, 255, 255);
+                String cmd = String.format("0xFF%02X%02X%02X 60000 0", scaled[0], scaled[1], scaled[2]);
                 return writeLedValue(sysfsTarget.pathBlink, cmd);
             }
         }
@@ -296,15 +341,15 @@ public final class NotificationLedController {
     }
 
     private boolean writeRgbBatch(String pR, String vR, String pG, String vG, String pB, String vB) {
+        if (!rootSysfsEnabled) return false;
         if (new File(pR).canWrite() && new File(pG).canWrite() && new File(pB).canWrite()) {
             return writeLedValue(pR, vR) && writeLedValue(pG, vG) && writeLedValue(pB, vB);
         }
-        if (!rootSysfsEnabled || suFailed) return false;
         return execSuCommand("echo " + vR + " > \"" + pR + "\" && echo " + vG + " > \"" + pG + "\" && echo " + vB + " > \"" + pB + "\"");
     }
 
     private boolean writeLedValue(String path, String value) {
-        if (path == null) return false;
+        if (path == null || !rootSysfsEnabled) return false;
         File f = new File(path);
         if (f.canWrite()) {
             try (FileWriter fw = new FileWriter(f)) {
@@ -313,24 +358,59 @@ public final class NotificationLedController {
                 return true;
             } catch (Exception ignored) {}
         }
-        if (!rootSysfsEnabled || suFailed) return false;
         return execSuCommand("echo \"" + value + "\" > \"" + path + "\"");
     }
 
-    private boolean execSuCommand(String shellLine) {
-        try {
-            if (suProcess == null || suWriter == null) {
-                suProcess = Runtime.getRuntime().exec(new String[]{"su"});
-                suWriter = new BufferedWriter(new OutputStreamWriter(suProcess.getOutputStream()));
-            }
-            suWriter.write(shellLine + "\n");
-            suWriter.flush();
-            return true;
-        } catch (Exception e) {
-            suFailed = true;
-            suProcess = null;
+    private void resetSuProcess() {
+        if (suWriter != null) {
+            try {
+                suWriter.write("exit\n");
+                suWriter.flush();
+                suWriter.close();
+            } catch (Exception ignored) {}
             suWriter = null;
+        }
+        if (suProcess != null) {
+            try { suProcess.destroy(); } catch (Exception ignored) {}
+            suProcess = null;
+        }
+    }
+
+    private boolean isSuAlive() {
+        if (suProcess == null || suWriter == null) return false;
+        try {
+            suProcess.exitValue();
+            return false;
+        } catch (IllegalThreadStateException alive) {
+            return true;
+        }
+    }
+
+    private boolean execSuCommand(String shellLine) {
+        long now = System.currentTimeMillis();
+        if (suFailed && (now - lastSuFailMs) < 5000L) {
             return false;
         }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (!isSuAlive()) {
+                    resetSuProcess();
+                    suProcess = Runtime.getRuntime().exec(new String[]{"su"});
+                    suWriter = new BufferedWriter(new OutputStreamWriter(suProcess.getOutputStream()));
+                }
+                suWriter.write(shellLine + "\n");
+                suWriter.flush();
+                suFailed = false;
+                return true;
+            } catch (Exception e) {
+                resetSuProcess();
+                if (attempt == 1) {
+                    suFailed = true;
+                    lastSuFailMs = now;
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 }

@@ -701,6 +701,251 @@ public final class FeatureDialogs {
         uiHandler.post(luxRefresher);
     }
 
+    public static void showVoiceAssistantDialog(
+            final Activity act,
+            final VoiceAssistantController va,
+            final Runnable onSaved) {
+        LinearLayout root = createDialogContainer(act);
+
+        root.addView(makeSubText(act, "Google AI Studio (список моделей загружается из API). Можно вписать токен и модель на ПК и перебросить сюда по USB или Wi-Fi."));
+
+        final EditText etKey = new EditText(act);
+        etKey.setHint("API-ключ Google AI Studio (или введите на ПК)");
+        etKey.setText(va.getGeminiApiKey());
+        etKey.setTextColor(0xFFFFFFFF);
+        etKey.setHintTextColor(0x88CAC4D0);
+        etKey.setSingleLine(true);
+        root.addView(etKey);
+
+        final String[] selectedModel = new String[]{va.getGeminiModel()};
+        final java.util.List<String> modelChoices = new java.util.ArrayList<>(va.getCachedModels());
+        if (!modelChoices.contains(selectedModel[0])) modelChoices.add(0, selectedModel[0]);
+
+        TextView modelHdr = makeSubText(act, "Модель Gemini (из Google AI Studio API):");
+        modelHdr.setPadding(0, dp(act, 6), 0, dp(act, 2));
+        root.addView(modelHdr);
+
+        LinearLayout modelRow = new LinearLayout(act);
+        modelRow.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(modelRow);
+
+        final TextView btnPickModel = makeDialogBtn(act, "🤖 " + selectedModel[0] + " ▾", false);
+        LinearLayout.LayoutParams mpLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mpLp.rightMargin = dp(act, 6);
+        modelRow.addView(btnPickModel, mpLp);
+
+        final TextView btnFetchModels = makeDialogBtn(act, "↻ Из API", true);
+        modelRow.addView(btnFetchModels);
+
+        btnPickModel.setOnClickListener(v -> {
+            String[] items = new String[modelChoices.size() + 1];
+            int checked = -1;
+            for (int i = 0; i < modelChoices.size(); i++) {
+                items[i] = modelChoices.get(i);
+                if (items[i].equals(selectedModel[0])) checked = i;
+            }
+            items[items.length - 1] = "✏ Ввести имя модели вручную...";
+            new AlertDialog.Builder(act)
+                    .setTitle("Выберите модель Gemini")
+                    .setSingleChoiceItems(items, checked, (d, idx) -> {
+                        d.dismiss();
+                        if (idx == items.length - 1) {
+                            final EditText customBox = new EditText(act);
+                            customBox.setText(selectedModel[0]);
+                            customBox.setSingleLine(true);
+                            new AlertDialog.Builder(act)
+                                    .setTitle("ID модели Gemini")
+                                    .setView(customBox)
+                                    .setPositiveButton("OK", (cd, cw) -> {
+                                        selectedModel[0] = GeminiVoiceClient.sanitizeModelId(customBox.getText().toString());
+                                        if (!modelChoices.contains(selectedModel[0])) modelChoices.add(0, selectedModel[0]);
+                                        btnPickModel.setText("🤖 " + selectedModel[0] + " ▾");
+                                    })
+                                    .setNegativeButton("Отмена", null)
+                                    .show();
+                        } else if (idx >= 0 && idx < modelChoices.size()) {
+                            selectedModel[0] = modelChoices.get(idx);
+                            btnPickModel.setText("🤖 " + selectedModel[0] + " ▾");
+                        }
+                    })
+                    .setNegativeButton("Отмена", null)
+                    .show();
+        });
+
+        btnFetchModels.setOnClickListener(v -> {
+            btnFetchModels.setText("⏳...");
+            va.fetchModelsAsync(etKey.getText().toString(), models -> {
+                btnFetchModels.setText("↻ Из API");
+                if (models != null && !models.isEmpty()) {
+                    modelChoices.clear();
+                    modelChoices.addAll(models);
+                    if (!modelChoices.contains(selectedModel[0])) {
+                        selectedModel[0] = modelChoices.get(0);
+                    }
+                    btnPickModel.setText("🤖 " + selectedModel[0] + " ▾");
+                    modelHdr.setText("Модель Gemini (загружено из API: " + modelChoices.size() + "):");
+                } else {
+                    modelHdr.setText("Не удалось загрузить модели — проверьте ключ/сеть");
+                }
+            });
+        });
+
+        TextView wakeTitle = makeSubText(act, "Слова активации (можно назвать ассистента как угодно, через запятую):");
+        wakeTitle.setPadding(0, dp(act, 8), 0, dp(act, 2));
+        root.addView(wakeTitle);
+
+        final EditText etWake = new EditText(act);
+        etWake.setHint("гемини, джемини, гугл, окей гугл, ассистент...");
+        etWake.setText(va.getWakeWordsCsv());
+        etWake.setTextColor(0xFFFFFFFF);
+        etWake.setHintTextColor(0x88CAC4D0);
+        root.addView(etWake);
+
+        final CheckBox chkStrictWake = new CheckBox(act);
+        chkStrictWake.setText("Реагировать только на слова активации");
+        chkStrictWake.setChecked(va.isWakeWordOnly());
+        chkStrictWake.setTextColor(0xFFE6E1E5);
+        root.addView(chkStrictWake);
+
+        final CheckBox chkPassiveMic = new CheckBox(act);
+        chkPassiveMic.setText("Постоянно слушать микрофон (пробуждение голосом)");
+        chkPassiveMic.setChecked(va.isPassiveListening());
+        chkPassiveMic.setTextColor(0xFFE6E1E5);
+        root.addView(chkPassiveMic);
+
+        TextView offTitle = makeSubText(act,
+                "Офлайн-обучение голосу без интернета (записано образцов: "
+                        + va.getOfflineMatcher().getTemplateCount() + "):");
+        offTitle.setPadding(0, dp(act, 8), 0, dp(act, 4));
+        root.addView(offTitle);
+
+        LinearLayout recRow = new LinearLayout(act);
+        recRow.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(recRow);
+
+        String[][] recDefs = new String[][]{
+                {"🎙 Имя (Акт.)", "wake", "Имя активации"},
+                {"🔉 Тише -10%", "vol_down", "Тише"},
+                {"🔊 Громче +10%", "vol_up", "Громче"},
+                {"🌡 Градусы", "temp", "Сколько градусов"}
+        };
+        for (int i = 0; i < recDefs.length; i++) {
+            final String title = recDefs[i][0];
+            final String tag = recDefs[i][1];
+            final String label = recDefs[i][2];
+            TextView b = makeDialogBtn(act, title, false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < recDefs.length - 1) lp.rightMargin = dp(act, 4);
+            b.setOnClickListener(v -> va.recordOfflineEnrollmentBlocking(tag, label, () ->
+                    offTitle.setText("Офлайн-обучение (записано образцов: " + va.getOfflineMatcher().getTemplateCount() + "):")));
+            recRow.addView(b, lp);
+        }
+
+        LinearLayout rowBottom = new LinearLayout(act);
+        rowBottom.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbLp.topMargin = dp(act, 8);
+        root.addView(rowBottom, rbLp);
+
+        TextView btnClear = makeDialogBtn(act, "Сбросить образцы", false);
+        btnClear.setOnClickListener(v -> {
+            va.getOfflineMatcher().clearAll();
+            offTitle.setText("Офлайн-обучение (образцы очищены)");
+        });
+        rowBottom.addView(btnClear);
+
+        TextView btnTestCmd = makeDialogBtn(act, "▶ Пробудить сейчас", true);
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btLp.leftMargin = dp(act, 8);
+        btnTestCmd.setOnClickListener(v -> va.triggerManualActivation());
+        rowBottom.addView(btnTestCmd, btLp);
+
+        new AlertDialog.Builder(act)
+                .setTitle("🎙 Ассистент Gemini AI")
+                .setView(wrapScroll(act, root))
+                .setPositiveButton("Сохранить", (d, w) -> {
+                    va.setGeminiApiKey(etKey.getText().toString());
+                    va.setGeminiModel(selectedModel[0]);
+                    va.setWakeWordsCsv(etWake.getText().toString());
+                    va.setWakeWordOnly(chkStrictWake.isChecked());
+                    va.setPassiveListening(chkPassiveMic.isChecked());
+                    if (onSaved != null) onSaved.run();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    public static void showPrivateDnsDialog(
+            final Activity act,
+            final PrivateDnsManager dnsMgr,
+            final Runnable onApplied) {
+        final Handler uiHandler = new Handler(Looper.getMainLooper());
+        LinearLayout root = createDialogContainer(act);
+
+        final TextView sysState = makeSubText(act,
+                "Текущий системный DNS Android: mode=" + dnsMgr.readSystemDnsMode()
+                        + " • сервер=" + (dnsMgr.readSystemDnsSpecifier().isEmpty() ? "(выкл)" : dnsMgr.readSystemDnsSpecifier()));
+        root.addView(sysState);
+
+        final EditText etHost = new EditText(act);
+        etHost.setHint("Например: xbox-dns.ru");
+        etHost.setText(dnsMgr.getSavedHost());
+        etHost.setTextColor(0xFFFFFFFF);
+        etHost.setHintTextColor(0x88CAC4D0);
+        etHost.setSingleLine(true);
+        root.addView(etHost);
+
+        TextView presetHint = makeSubText(act, "Быстрый выбор сервера обхода ограничений:");
+        presetHint.setPadding(0, dp(act, 6), 0, dp(act, 4));
+        root.addView(presetHint);
+
+        LinearLayout pRow = new LinearLayout(act);
+        pRow.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(pRow);
+        for (int i = 0; i < PrivateDnsManager.PRESET_DNS_HOSTS.length; i++) {
+            final String h = PrivateDnsManager.PRESET_DNS_HOSTS[i];
+            String shortLabel = i == 0 ? "xbox-dns.ru" : (i == 1 ? "comss.one" : (i == 2 ? "AdGuard" : "Cloudflare"));
+            TextView b = makeDialogBtn(act, shortLabel, h.equalsIgnoreCase(dnsMgr.getSavedHost()));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < PrivateDnsManager.PRESET_DNS_HOSTS.length - 1) lp.rightMargin = dp(act, 5);
+            b.setOnClickListener(v -> etHost.setText(h));
+            pRow.addView(b, lp);
+        }
+
+        LinearLayout actRow = new LinearLayout(act);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        aLp.topMargin = dp(act, 10);
+        root.addView(actRow, aLp);
+
+        TextView btnApply = makeDialogBtn(act, "✓ Включить Частный DNS (Root)", true);
+        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f);
+        b1.rightMargin = dp(act, 6);
+        btnApply.setOnClickListener(v -> dnsMgr.applyDnsAsync(etHost.getText().toString(), true, (ok, modeNow, specNow) -> uiHandler.post(() -> {
+            sysState.setText((ok ? "Применено! " : "Нужен root / вручную: ") + "mode=" + modeNow + " • " + specNow);
+            if (onApplied != null) onApplied.run();
+        })));
+        actRow.addView(btnApply, b1);
+
+        TextView btnOff = makeDialogBtn(act, "Выкл DNS", false);
+        btnOff.setOnClickListener(v -> dnsMgr.applyDnsAsync(etHost.getText().toString(), false, (ok, modeNow, specNow) -> uiHandler.post(() -> {
+            sysState.setText("Частный DNS выключен (mode=" + modeNow + ")");
+            if (onApplied != null) onApplied.run();
+        })));
+        actRow.addView(btnOff, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f));
+
+        new AlertDialog.Builder(act)
+                .setTitle("🌐 Частный DNS (Обход ограничений)")
+                .setView(wrapScroll(act, root))
+                .setNeutralButton("Настройки сети Android", (d, w) -> {
+                    try { act.startActivity(dnsMgr.buildSystemNetworkSettingsIntent()); } catch (Exception ignored) {}
+                })
+                .setPositiveButton("Закрыть", null)
+                .show();
+    }
+
     private static View buildScheduleSlotRow(
             final Activity act,
             final String title,

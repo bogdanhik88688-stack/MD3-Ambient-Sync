@@ -8,8 +8,8 @@ import android.content.SharedPreferences;
 import java.io.OutputStreamWriter;
 
 /**
- * Starts MD3 Ambient Sync BEFORE sweeping background processes on phone boot.
- * Uses standard startActivity + root fallback (am start) to bypass Android 14 BAL lock on boot.
+ * Starts MD3 Ambient Sync BEFORE isolating background system bloatware on phone boot (v2.1.8.5).
+ * Immediately brings MainActivity to front and isolates SystemUI / lockscreen / bloatware until user taps Exit.
  */
 public final class BootReceiver extends BroadcastReceiver {
     @Override
@@ -29,13 +29,12 @@ public final class BootReceiver extends BroadcastReceiver {
             return;
         }
 
-        // Only launch once per boot cycle
         boolean isLockedBoot = Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action);
         final PendingResult pr = goAsync();
 
         new Thread(() -> {
             try {
-                // 1) Launch our clock UI FIRST before trimming background processes
+                // 1) Launch clock activity directly first
                 try {
                     Intent launch = new Intent(context, MainActivity.class);
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -48,6 +47,8 @@ public final class BootReceiver extends BroadcastReceiver {
                     try {
                         p = Runtime.getRuntime().exec(new String[]{"su"});
                         try (OutputStreamWriter w = new OutputStreamWriter(p.getOutputStream())) {
+                            w.write("cmd lock_settings set-disabled true 2>/dev/null\n");
+                            w.write("wm dismiss-keyguard 2>/dev/null\n");
                             w.write("am start -n com.md3.ambientsync/.MainActivity --ez from_boot true\n");
                             w.write("exit\n");
                             w.flush();
@@ -60,9 +61,10 @@ public final class BootReceiver extends BroadcastReceiver {
                         }
                     }
 
-                    // 2) Give MainActivity a moment to draw, then sweep background processes
-                    Thread.sleep(1800L);
-                    SystemPowerManager.killBackgroundAppsAsync(context, null);
+                    // 2) Give MainActivity time to settle, then engage full Kiosk Isolation at 902 MHz
+                    Thread.sleep(1600L);
+                    boolean kioskOn = prefs.getBoolean("kiosk_isolation_enabled", true);
+                    SystemPowerManager.enterKioskIsolationAsync(context, 902000, kioskOn, null);
                 }
             } catch (Exception ignored) {
             } finally {
