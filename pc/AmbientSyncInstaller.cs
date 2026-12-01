@@ -92,12 +92,12 @@ namespace AmbientSyncInstaller
         {
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
-            Text = "Установщик MD3 Ambient Sync v1.8.3";
+            Text = "Установщик MD3 Ambient Sync v2.1.8.5 — Зимне-весёлое обновление";
             Size = new Size(640, 540);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(18, 17, 23);
+            BackColor = Color.FromArgb(14, 18, 28);
             ForeColor = Color.FromArgb(230, 224, 233);
             Font = new Font("Segoe UI", 9.8f);
 
@@ -268,7 +268,7 @@ namespace AmbientSyncInstaller
                 : "📱  Телефон по USB: подключён (" + _connectedPhoneSerial + ")";
             string apkInfo = string.IsNullOrEmpty(_foundApkPath)
                 ? "📦  APK рядом: будет скачан/подключён при наличии или вручную"
-                : "📦  APK найден: MD3AmbientSync.apk (v1.8.3)";
+                : "📦  APK найден: MD3AmbientSync.apk (v2.1.8.5 ❄)";
 
             _scanSummaryLbl = new Label
             {
@@ -296,7 +296,7 @@ namespace AmbientSyncInstaller
                 22, 54, string.IsNullOrEmpty(_existingAdbPath));
             _chkAddAdbPath = MakeCheck("Добавить папку ADB в системный PATH пользователя",
                 42, 86, string.IsNullOrEmpty(_existingAdbPath));
-            _chkInstallPc = MakeCheck("Установить AmbientSyncPC.exe v1.8.3 в %LocalAppData%\\MD3AmbientSync",
+            _chkInstallPc = MakeCheck("Установить AmbientSyncPC.exe v2.1.8.5 в %LocalAppData%\\MD3AmbientSync",
                 22, 120, !string.IsNullOrEmpty(_foundPcExePath));
             _chkFirewall = MakeCheck("Разрешить порты TCP 18493 / UDP 18494 в Брандмауэре Windows",
                 22, 154, true);
@@ -676,8 +676,8 @@ namespace AmbientSyncInstaller
             using (var fStep = new Font("Segoe UI", 9.5f))
             using (var subBr = new SolidBrush(Color.FromArgb(208, 188, 255)))
             {
-                string[] titles = { "1. Проверка системы", "2. Выбор компонентов", "3. Установка и настройка", "4. Всё готово" };
-                g.DrawString("MD3 Ambient Sync — Мастер установки v1.8.3", fTitle, Brushes.White, 18, 12);
+                string[] titles = { "1. Проверка системы", "2. Выбор компонентов", "3. Установка v2.1.8.5", "4. Всё готово" };
+                g.DrawString("MD3 Ambient Sync — Мастер v2.1.8.5 ❄", fTitle, Brushes.White, 18, 12);
                 g.DrawString(titles[_step], fStep, subBr, 18, 42);
             }
 

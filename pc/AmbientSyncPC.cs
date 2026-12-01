@@ -7,420 +7,45 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 namespace AmbientSyncPC
 {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct RECT
+    public class MainForm : Form, IPcBridgeHost
     {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
-        public int Width { get { return Right - Left; } }
-        public int Height { get { return Bottom - Top; } }
-    }
-
-    [ComImport]
-    [Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    public interface IDesktopWallpaper
-    {
-        [PreserveSig] int SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID, [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
-        [PreserveSig] int GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID, out IntPtr wallpaperPtr);
-        [PreserveSig] int GetMonitorDevicePathAt(uint monitorIndex, out IntPtr monitorIDPtr);
-        [PreserveSig] int GetMonitorDevicePathCount(out uint count);
-        [PreserveSig] int GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitorID, out RECT displayRect);
-        [PreserveSig] int SetBackgroundColor(uint color);
-        [PreserveSig] int GetBackgroundColor(out uint color);
-        [PreserveSig] int SetPosition(int position);
-        [PreserveSig] int GetPosition(out int position);
-        [PreserveSig] int SetSlideshow(IntPtr items);
-        [PreserveSig] int GetSlideshow(out IntPtr items);
-        [PreserveSig] int SetSlideshowOptions(int options, uint slideshowTick);
-        [PreserveSig] int GetSlideshowOptions(out int options, out uint slideshowTick);
-        [PreserveSig] int AdvanceSlideshow([MarshalAs(UnmanagedType.LPWStr)] string monitorID, int direction);
-        [PreserveSig] int GetStatus(out int state);
-        [PreserveSig] int Enable([MarshalAs(UnmanagedType.Bool)] bool enable);
-    }
-
-    [ComImport]
-    [Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD")]
-    public class DesktopWallpaperClass { }
-
-    public class MonitorInfo
-    {
-        public int Index;
-        public string DevicePath;
-        public RECT Rect;
-        public string CurrentWallpaper;
-        public string OriginalWallpaper;
-    }
-
-    public static class NativeMethods
-    {
-        public const int SPI_SETDESKWALLPAPER = 0x0014;
-        public const int SPIF_UPDATEINIFILE = 0x01;
-        public const int SPIF_SENDCHANGE = 0x02;
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern bool SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
-
-        [DllImport("user32.dll")]
-        public static extern bool SetProcessDPIAware();
-
-        [DllImport("gdi32.dll")]
-        public static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
-
-        [DllImport("dwmapi.dll")]
-        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
-        public static void ApplyRoundRegion(Control c, int radius)
-        {
-            if (c == null || c.Width <= 0 || c.Height <= 0) return;
-            IntPtr hRgn = CreateRoundRectRgn(0, 0, c.Width + 1, c.Height + 1, radius, radius);
-            if (hRgn != IntPtr.Zero) c.Region = Region.FromHrgn(hRgn);
-        }
-
-        public static void EnableDarkTitleBar(IntPtr hwnd)
-        {
-            int val = 1;
-            if (DwmSetWindowAttribute(hwnd, 20, ref val, sizeof(int)) != 0)
-            {
-                DwmSetWindowAttribute(hwnd, 19, ref val, sizeof(int));
-            }
-        }
-    }
-
-    public enum WallpaperStyleMode
-    {
-        SolidExact = 0,
-        Md3Glow = 1
-    }
-
-    public sealed class BufferedPanel : Panel
-    {
-        public BufferedPanel()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-            UpdateStyles();
-        }
-    }
-
-    public class WallpaperManager
-    {
-        private readonly string _cacheDir;
-        private readonly string _backupFile;
-        private readonly List<MonitorInfo> _monitors = new List<MonitorInfo>();
-        private int _toggle;
-        private uint _originalBgColor;
-        private int _originalPosition = 4;
-        private readonly object _lock = new object();
-
-        public IReadOnlyList<MonitorInfo> Monitors { get { return _monitors; } }
-
-        public WallpaperManager(string cacheDir)
-        {
-            _cacheDir = cacheDir;
-            _backupFile = Path.Combine(_cacheDir, "original_wallpapers.txt");
-            Directory.CreateDirectory(_cacheDir);
-            SnapshotCurrentState();
-            SaveBackupIfNeeded();
-        }
-
-        private IDesktopWallpaper CreateCom()
-        {
-            return (IDesktopWallpaper)new DesktopWallpaperClass();
-        }
-
-        private static string PtrToStringAndFree(IntPtr ptr)
-        {
-            if (ptr == IntPtr.Zero) return string.Empty;
-            try { return Marshal.PtrToStringUni(ptr) ?? string.Empty; }
-            finally { Marshal.FreeCoTaskMem(ptr); }
-        }
-
-        public void SnapshotCurrentState()
-        {
-            lock (_lock)
-            {
-                _monitors.Clear();
-                IDesktopWallpaper dw = CreateCom();
-                try
-                {
-                    uint count = 0;
-                    dw.GetMonitorDevicePathCount(out count);
-                    dw.GetBackgroundColor(out _originalBgColor);
-                    dw.GetPosition(out _originalPosition);
-
-                    for (uint i = 0; i < count; i++)
-                    {
-                        IntPtr idPtr;
-                        if (dw.GetMonitorDevicePathAt(i, out idPtr) != 0) continue;
-                        string id = PtrToStringAndFree(idPtr);
-                        if (string.IsNullOrEmpty(id)) continue;
-
-                        RECT r;
-                        int hrRect = dw.GetMonitorRECT(id, out r);
-                        if (hrRect != 0 || r.Width <= 0 || r.Height <= 0) continue;
-
-                        IntPtr wallPtr;
-                        dw.GetWallpaper(id, out wallPtr);
-                        string origWall = PtrToStringAndFree(wallPtr);
-
-                        _monitors.Add(new MonitorInfo
-                        {
-                            Index = _monitors.Count,
-                            DevicePath = id,
-                            Rect = r,
-                            CurrentWallpaper = origWall,
-                            OriginalWallpaper = origWall
-                        });
-                    }
-                }
-                finally
-                {
-                    Marshal.ReleaseComObject(dw);
-                }
-            }
-        }
-
-        public int ApplyColor(Color color, WallpaperStyleMode mode)
-        {
-            lock (_lock)
-            {
-                if (_monitors.Count == 0) SnapshotCurrentState();
-
-                IDesktopWallpaper dw = CreateCom();
-                int updatedCount = 0;
-                try
-                {
-                    dw.Enable(true);
-                    uint colorRef = (uint)((color.B << 16) | (color.G << 8) | color.R);
-                    dw.SetBackgroundColor(colorRef);
-                    dw.SetPosition(4);
-
-                    int slot = (_toggle++) & 1;
-
-                    if (mode == WallpaperStyleMode.SolidExact)
-                    {
-                        string path = Path.Combine(_cacheDir, string.Format("wall_solid_{0}.bmp", slot));
-                        RenderWallpaperBitmap(path, 64, 64, color, mode);
-                        foreach (var mon in _monitors)
-                        {
-                            int hr = dw.SetWallpaper(mon.DevicePath, path);
-                            if (hr == 0) updatedCount++;
-                        }
-                    }
-                    else
-                    {
-                        foreach (var mon in _monitors)
-                        {
-                            int w = Math.Max(160, Math.Min(480, mon.Rect.Width / 3));
-                            int h = Math.Max(90, Math.Min(270, mon.Rect.Height / 3));
-                            string path = Path.Combine(_cacheDir, string.Format("wall_m{0}_{1}.bmp", mon.Index, slot));
-                            RenderWallpaperBitmap(path, w, h, color, mode);
-
-                            int hr = dw.SetWallpaper(mon.DevicePath, path);
-                            if (hr == 0) updatedCount++;
-                        }
-                    }
-                }
-                finally
-                {
-                    Marshal.ReleaseComObject(dw);
-                }
-
-                if (updatedCount == 0)
-                {
-                    string fallbackPath = Path.Combine(_cacheDir, "wall_fallback.bmp");
-                    RenderWallpaperBitmap(fallbackPath, 1920, 1080, color, mode);
-                    NativeMethods.SystemParametersInfo(
-                        NativeMethods.SPI_SETDESKWALLPAPER,
-                        0,
-                        fallbackPath,
-                        NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDCHANGE
-                    );
-                }
-
-                return updatedCount;
-            }
-        }
-
-        private void SaveBackupIfNeeded()
-        {
-            lock (_lock)
-            {
-                bool alreadyCached = false;
-                foreach (var m in _monitors)
-                {
-                    if (!string.IsNullOrEmpty(m.OriginalWallpaper) &&
-                        m.OriginalWallpaper.StartsWith(_cacheDir, StringComparison.OrdinalIgnoreCase))
-                    {
-                        alreadyCached = true;
-                        break;
-                    }
-                }
-                if (alreadyCached && File.Exists(_backupFile))
-                {
-                    LoadBackupIntoMonitors();
-                    return;
-                }
-                var lines = new List<string>();
-                lines.Add("BG|" + _originalBgColor + "|" + _originalPosition);
-                foreach (var m in _monitors)
-                {
-                    lines.Add("MON|" + m.DevicePath + "|" + (m.OriginalWallpaper ?? string.Empty));
-                }
-                File.WriteAllLines(_backupFile, lines.ToArray(), Encoding.UTF8);
-            }
-        }
-
-        private void LoadBackupIntoMonitors()
-        {
-            if (!File.Exists(_backupFile)) return;
-            foreach (var line in File.ReadAllLines(_backupFile, Encoding.UTF8))
-            {
-                var parts = line.Split(new[] { '|' }, 3);
-                if (parts.Length == 3 && parts[0] == "BG")
-                {
-                    uint.TryParse(parts[1], out _originalBgColor);
-                    int.TryParse(parts[2], out _originalPosition);
-                }
-                else if (parts.Length == 3 && parts[0] == "MON")
-                {
-                    foreach (var m in _monitors)
-                    {
-                        if (m.DevicePath == parts[1]) m.OriginalWallpaper = parts[2];
-                    }
-                }
-            }
-        }
-
-        public void RestoreOriginal()
-        {
-            lock (_lock)
-            {
-                LoadBackupIntoMonitors();
-                IDesktopWallpaper dw = CreateCom();
-                try
-                {
-                    dw.SetBackgroundColor(_originalBgColor);
-                    dw.SetPosition(_originalPosition);
-                    foreach (var mon in _monitors)
-                    {
-                        dw.SetWallpaper(mon.DevicePath, mon.OriginalWallpaper ?? string.Empty);
-                    }
-                }
-                finally
-                {
-                    Marshal.ReleaseComObject(dw);
-                }
-            }
-        }
-
-        private static void RenderWallpaperBitmap(string filePath, int width, int height, Color baseColor, WallpaperStyleMode mode)
-        {
-            using (var bmp = new Bitmap(width, height, PixelFormat.Format24bppRgb))
-            using (var g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.HighQuality;
-                if (mode == WallpaperStyleMode.SolidExact)
-                {
-                    g.Clear(baseColor);
-                }
-                else
-                {
-                    Color outer = AdjustLuminance(baseColor, 0.72f);
-                    Color inner = AdjustLuminance(baseColor, 1.18f);
-                    g.Clear(outer);
-
-                    using (var path = new GraphicsPath())
-                    {
-                        int cx = width / 2;
-                        int cy = height / 2;
-                        int rx = (int)(width * 0.75);
-                        int ry = (int)(height * 0.85);
-                        path.AddEllipse(cx - rx, cy - ry, rx * 2, ry * 2);
-
-                        using (var pgb = new PathGradientBrush(path))
-                        {
-                            pgb.CenterColor = baseColor;
-                            pgb.SurroundColors = new[] { outer };
-                            g.FillEllipse(pgb, cx - rx, cy - ry, rx * 2, ry * 2);
-                        }
-                    }
-
-                    using (var path2 = new GraphicsPath())
-                    {
-                        int rx2 = (int)(width * 0.36);
-                        int ry2 = (int)(height * 0.44);
-                        path2.AddEllipse((width / 2) - rx2, (height / 2) - ry2, rx2 * 2, ry2 * 2);
-                        using (var pgb2 = new PathGradientBrush(path2))
-                        {
-                            pgb2.CenterColor = Color.FromArgb(95, inner);
-                            pgb2.SurroundColors = new[] { Color.FromArgb(0, baseColor) };
-                            g.FillEllipse(pgb2, (width / 2) - rx2, (height / 2) - ry2, rx2 * 2, ry2 * 2);
-                        }
-                    }
-                }
-                bmp.Save(filePath, ImageFormat.Bmp);
-            }
-        }
-
-        private static Color AdjustLuminance(Color c, float factor)
-        {
-            int r = ClampByte((int)Math.Round(c.R * factor));
-            int g = ClampByte((int)Math.Round(c.G * factor));
-            int b = ClampByte((int)Math.Round(c.B * factor));
-            return Color.FromArgb(r, g, b);
-        }
-
-        private static int ClampByte(int v)
-        {
-            if (v < 0) return 0;
-            if (v > 255) return 255;
-            return v;
-        }
-    }
-
-    public class MainForm : Form
-    {
+        private readonly PcConfigStore _config;
         private readonly WallpaperManager _wallpaper;
-        private string _adbPath;
-        private int _httpPort = 18493;
-        private readonly int _udpPort = 18494;
+        private readonly PcAudioMusicEngine _audioEngine;
+        private readonly OpenRgbSdkClient _openRgb;
+        private PcHttpBridge _bridge;
 
-        private TcpListener _tcpServer;
-        private UdpClient _udpServer;
-        private CancellationTokenSource _cts;
+        private string _adbPath;
+        private readonly int _httpPort = 18493;
+        private readonly int _udpPort = 18494;
 
         private readonly object _colorLock = new object();
         private Color _pendingColor;
         private bool _hasPendingColor;
-        private Color _currentColor = Color.FromArgb(103, 80, 164);
+        private Color _currentColor = Color.FromArgb(0, 212, 255);
         private Color _animStartColor = Color.FromArgb(103, 80, 164);
-        private Color _animDisplayColor = Color.FromArgb(103, 80, 164);
-        private WallpaperStyleMode _styleMode = WallpaperStyleMode.SolidExact;
+        private Color _animDisplayColor = Color.FromArgb(0, 212, 255);
+        private WallpaperStyleMode _styleMode = WallpaperStyleMode.LiquidGlass;
         private DateTime _lastApplyUtc = DateTime.MinValue;
         private Color _lastAppliedColor = Color.Empty;
         private int _stopThreshold = 32;
         private long _packetCount;
         private long _skippedCount;
         private string _adbStateText = "ADB: проверка при запуске";
-        private string _lastSourceText = "Ожидание сигнала с телефона";
+        private string _lastSourceText = "Ожидание телефона / музыки с ПК";
         private string _lastStopStatusText = string.Empty;
         private string _cachedLanIp;
         private string _lastAdbLabelText = string.Empty;
+        private int _bassVal, _midVal, _highVal;
 
-        // Animation state (60fps ONLY during transitions -> 0% idle CPU!)
+        // On-demand 60fps animation state (0% CPU when idle!)
         private float _colorLerpT = 1f;
         private float _pulseGlow = 0f;
         private float _tabPillX = 0f;
@@ -432,31 +57,92 @@ namespace AmbientSyncPC
 
         private System.Windows.Forms.Timer _animTimer;
         private System.Windows.Forms.Timer _cooldownTimer;
+        private System.Windows.Forms.Timer _mediaOpenRgbTimer;
 
+        private BufferedPanel _topHeader;
         private BufferedPanel _tabBarPanel;
         private BufferedPanel _heroCanvas;
         private BufferedPanel _monitorPreviewCanvas;
-        private BufferedPanel[] _tabPages = new BufferedPanel[3];
+        private BufferedPanel _musicSpectrumCanvas;
+        private BufferedPanel[] _tabPages = new BufferedPanel[4];
+
         private Label _hexLabel;
         private Label _rgbLabel;
+        private Label _sourceLabel;
+        private Label _nowPlayingLabel;
+        private Label _volumeLabel;
+
+        // Tab 0 (Overview & Music)
+        private ComboBox _syncSourceCombo;
+        private ComboBox _musicPaletteCombo;
+
+        // Tab 1 (Gemini, DNS & Phone Launcher)
+        private TextBox _geminiTokenBox;
+        private ComboBox _geminiModelCombo;
+        private bool _updatingGeminiModelUi = false;
+        private TextBox _wakeWordsBox;
+        private TextBox _dnsHostBox;
+        private CheckBox _dnsEnableChk;
+        private ComboBox _phoneAppsCombo;
+
+        // Tab 2 (Workspace Code Studio)
+        private ComboBox _wsSelectCombo;
+        private TextBox _wsTitleBox;
+        private TextBox _wsIconBox;
+        private CheckBox _wsEnableChk;
+        private TextBox _wsCodeBox;
+        private bool _updatingWsUi = false;
+
+        // Tab 3 (ADB, OpenRGB & Settings)
         private Label _monitorLabel;
         private Label _adbLabel;
-        private Label _sourceLabel;
+        private Label _openRgbLabel;
+        private TextBox _openRgbHostBox;
+        private ComboBox _openRgbDirCombo;
+        private ComboBox _designCombo;
         private ComboBox _styleCombo;
         private ComboBox _stopCombo;
         private CheckBox _autostartChk;
         private TextBox _logBox;
         private NotifyIcon _trayIcon;
 
-        public MainForm(string cacheDir, string adbPath, int httpPort)
+        public PcConfigStore Config { get { return _config; } }
+        public PcAudioMusicEngine AudioEngine { get { return _audioEngine; } }
+        public OpenRgbSdkClient OpenRgb { get { return _openRgb; } }
+        public WallpaperManager Wallpaper { get { return _wallpaper; } }
+        public Color CurrentColor { get { return _currentColor; } }
+
+        private bool _skipAdbInit = false;
+
+        public MainForm(string cacheDir, string adbPath, int httpPort) : this(cacheDir, adbPath, httpPort, false) { }
+
+        public MainForm(string cacheDir, string adbPath, int httpPort, bool skipAdbInit)
         {
             _httpPort = httpPort;
+            _skipAdbInit = skipAdbInit;
             _adbPath = ResolveBestAdbPath(adbPath);
             _cachedLanIp = GetLocalLanIp();
+
+            string appData = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "MD3AmbientSync");
+            _config = new PcConfigStore(appData);
             _wallpaper = new WallpaperManager(cacheDir);
+            _openRgb = new OpenRgbSdkClient();
+            _audioEngine = new PcAudioMusicEngine(OnMusicColorFrame);
+
             InitUi();
-            StartServers();
-            TriggerAdbSetupOnceAsync();
+            ApplyDesignThemeColors();
+            ApplySyncSourceEngineState();
+
+            _bridge = new PcHttpBridge(this, _httpPort, _udpPort);
+            _bridge.Start();
+            if (!_skipAdbInit) TriggerAdbSetupOnceAsync();
+        }
+
+        private bool IsLiquidGlass()
+        {
+            return string.Equals(_config.DesignStyle, "LIQUID_GLASS", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string ResolveBestAdbPath(string candidate)
@@ -478,47 +164,51 @@ namespace AmbientSyncPC
         {
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
-            Text = "MD3 Ambient Sync v1.8.3 — ПК Контроллер";
-            Size = new Size(620, 650);
-            MinimumSize = new Size(560, 580);
+            Text = "MD3 Ambient Sync v2.1.8.5 — Зимне-весёлое обновление";
+            Size = new Size(720, 740);
+            MinimumSize = new Size(660, 680);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(18, 17, 23);
-            ForeColor = Color.FromArgb(230, 224, 233);
-            Font = new Font("Segoe UI", 9.8f);
+            BackColor = Color.FromArgb(14, 18, 28);
+            ForeColor = Color.FromArgb(234, 240, 248);
+            Font = new Font("Segoe UI", 9.6f);
 
-            // Stationary Top Header
-            var topHeader = new BufferedPanel
+            // Top Header
+            _topHeader = new BufferedPanel
             {
-                Location = new Point(20, 14),
-                Size = new Size(564, 52),
+                Location = new Point(18, 12),
+                Size = new Size(668, 52),
                 BackColor = Color.Transparent,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
-            topHeader.Paint += (s, e) =>
+            _topHeader.Paint += (s, e) =>
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var br = new SolidBrush(Color.FromArgb(208, 188, 255)))
-                using (var fTitle = new Font("Segoe UI Semibold", 16f))
-                using (var fSub = new Font("Segoe UI", 8.8f))
+                bool lg = IsLiquidGlass();
+                using (var br = new SolidBrush(lg ? Color.FromArgb(155, 229, 255) : Color.FromArgb(208, 188, 255)))
+                using (var fTitle = new Font("Segoe UI Semibold", 14.5f))
+                using (var fSub = new Font("Segoe UI", 8.6f))
                 {
-                    e.Graphics.DrawString("MD3 Ambient Sync  v1.8.3", fTitle, Brushes.White, 2, 0);
-                    e.Graphics.DrawString("Анимации обоев • USB ADB & Wi-Fi • Погодный шлюз", fSub, br, 4, 29);
+                    e.Graphics.DrawString("MD3 Ambient Sync  v2.1.8.5 ❄", fTitle, Brushes.White, 2, 1);
+                    e.Graphics.DrawString(
+                        "Зимне-весёлое обновление • " + (lg ? "Liquid Glass" : "MD3 Expressive")
+                        + " • Музыка • Gemini API • OpenRGB",
+                        fSub, br, 3, 29);
                 }
             };
-            Controls.Add(topHeader);
+            Controls.Add(_topHeader);
 
-            var setupHeaderBtn = MakeMd3Button("Мастер установки / ADB", 392, 22, 192, 34,
-                Color.FromArgb(79, 55, 139), Color.FromArgb(234, 221, 255));
+            var setupHeaderBtn = MakeMd3Button("⚙ Мастер / ADB", 522, 18, 162, 34,
+                Color.FromArgb(46, 82, 118), Color.White);
             setupHeaderBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             setupHeaderBtn.Click += (s, e) => LaunchInstallerWizard();
             Controls.Add(setupHeaderBtn);
 
-            // Animated 3-Tab Pill Switcher (Обзор | ADB и Сеть | Настройки)
+            // 4-Tab Pill Switcher
             _tabBarPanel = new BufferedPanel
             {
-                Location = new Point(20, 74),
-                Size = new Size(564, 40),
-                BackColor = Color.FromArgb(30, 28, 36),
+                Location = new Point(18, 70),
+                Size = new Size(668, 40),
+                BackColor = Color.FromArgb(26, 32, 46),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
             _tabBarPanel.SizeChanged += (s, e) => NativeMethods.ApplyRoundRegion(_tabBarPanel, 20);
@@ -526,43 +216,43 @@ namespace AmbientSyncPC
             _tabBarPanel.Paint += PaintTabBar;
             _tabBarPanel.MouseClick += (s, e) =>
             {
-                int w = Math.Max(1, _tabBarPanel.Width / 3);
-                int idx = Math.Max(0, Math.Min(2, e.X / w));
+                int w = Math.Max(1, _tabBarPanel.Width / 4);
+                int idx = Math.Max(0, Math.Min(3, e.X / w));
                 SelectTab(idx);
             };
             Controls.Add(_tabBarPanel);
 
-            // Hero Animated Ambient Swatch + Dual Monitor Live Canvas
+            // Hero Card (Swatch + Color + Source + Now Playing)
             _heroCanvas = new BufferedPanel
             {
-                Location = new Point(20, 124),
-                Size = new Size(564, 132),
-                BackColor = Color.FromArgb(28, 26, 34),
+                Location = new Point(18, 118),
+                Size = new Size(668, 128),
+                BackColor = Color.FromArgb(24, 30, 44),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
-            _heroCanvas.SizeChanged += (s, e) => NativeMethods.ApplyRoundRegion(_heroCanvas, 26);
-            NativeMethods.ApplyRoundRegion(_heroCanvas, 26);
+            _heroCanvas.SizeChanged += (s, e) => NativeMethods.ApplyRoundRegion(_heroCanvas, 24);
+            NativeMethods.ApplyRoundRegion(_heroCanvas, 24);
             _heroCanvas.Paint += PaintHeroCard;
             Controls.Add(_heroCanvas);
 
             _hexLabel = new Label
             {
-                Text = "#6750A4",
-                Font = new Font("Consolas", 20f, FontStyle.Bold),
+                Text = "#00D4FF",
+                Font = new Font("Consolas", 19f, FontStyle.Bold),
                 ForeColor = Color.White,
                 BackColor = Color.Transparent,
-                Location = new Point(128, 16),
+                Location = new Point(122, 12),
                 AutoSize = true
             };
             _heroCanvas.Controls.Add(_hexLabel);
 
             _rgbLabel = new Label
             {
-                Text = "RGB(103, 80, 164) • 0% CPU в простое",
-                Font = new Font("Segoe UI", 9.5f),
-                ForeColor = Color.FromArgb(202, 196, 208),
+                Text = "RGB(0, 212, 255) • Режим ожидания (0% CPU)",
+                Font = new Font("Segoe UI", 9.2f),
+                ForeColor = Color.FromArgb(200, 216, 232),
                 BackColor = Color.Transparent,
-                Location = new Point(130, 52),
+                Location = new Point(124, 46),
                 AutoSize = true
             };
             _heroCanvas.Controls.Add(_rgbLabel);
@@ -570,22 +260,33 @@ namespace AmbientSyncPC
             _sourceLabel = new Label
             {
                 Text = _lastSourceText,
-                Font = new Font("Segoe UI", 9.2f),
-                ForeColor = Color.FromArgb(208, 188, 255),
+                Font = new Font("Segoe UI", 9.0f),
+                ForeColor = Color.FromArgb(148, 224, 255),
                 BackColor = Color.Transparent,
-                Location = new Point(130, 78),
-                Size = new Size(418, 38)
+                Location = new Point(124, 70),
+                Size = new Size(526, 22)
             };
             _heroCanvas.Controls.Add(_sourceLabel);
 
-            // Build Tab Pages container area
-            for (int i = 0; i < 3; i++)
+            _nowPlayingLabel = new Label
+            {
+                Text = "🎵 Сейчас играет: (не обнаружено)",
+                Font = new Font("Segoe UI Semibold", 9.2f),
+                ForeColor = Color.FromArgb(182, 242, 200),
+                BackColor = Color.Transparent,
+                Location = new Point(124, 94),
+                Size = new Size(526, 22)
+            };
+            _heroCanvas.Controls.Add(_nowPlayingLabel);
+
+            // 4 Tab Content Panels
+            for (int i = 0; i < 4; i++)
             {
                 _tabPages[i] = new BufferedPanel
                 {
-                    Location = new Point(20, 266),
-                    Size = new Size(564, 178),
-                    BackColor = Color.FromArgb(28, 26, 34),
+                    Location = new Point(18, 254),
+                    Size = new Size(668, 304),
+                    BackColor = Color.FromArgb(24, 30, 44),
                     Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                     Visible = (i == 0)
                 };
@@ -594,21 +295,22 @@ namespace AmbientSyncPC
                 Controls.Add(_tabPages[i]);
             }
 
-            BuildTab0Overview(_tabPages[0]);
-            BuildTab1Connection(_tabPages[1]);
-            BuildTab2Settings(_tabPages[2]);
+            BuildTab0OverviewMusic(_tabPages[0]);
+            BuildTab1GeminiDnsApps(_tabPages[1]);
+            BuildTab2WorkspaceCodeStudio(_tabPages[2]);
+            BuildTab3AdbOpenRgbSettings(_tabPages[3]);
 
-            // Shared Activity Log Box below tabs
+            // Bottom Log
             _logBox = new TextBox
             {
-                Location = new Point(20, 454),
-                Size = new Size(564, 140),
+                Location = new Point(18, 566),
+                Size = new Size(668, 122),
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.FromArgb(14, 13, 18),
-                ForeColor = Color.FromArgb(190, 186, 198),
-                Font = new Font("Consolas", 8.6f),
+                BackColor = Color.FromArgb(12, 14, 20),
+                ForeColor = Color.FromArgb(188, 204, 220),
+                Font = new Font("Consolas", 8.5f),
                 BorderStyle = BorderStyle.FixedSingle,
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
             };
@@ -617,7 +319,7 @@ namespace AmbientSyncPC
             _trayIcon = new NotifyIcon
             {
                 Icon = SystemIcons.Application,
-                Text = "MD3 Ambient Sync v1.8.3",
+                Text = "MD3 Ambient Sync v2.1.8.5",
                 Visible = true
             };
             var trayMenu = new ContextMenuStrip();
@@ -627,7 +329,6 @@ namespace AmbientSyncPC
             _trayIcon.ContextMenuStrip = trayMenu;
             _trayIcon.DoubleClick += (s, e) => { Show(); WindowState = FormWindowState.Normal; Activate(); };
 
-            // On-demand 60fps animation timer: stops automatically when transitions finish (0% idle CPU!)
             _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
             _animTimer.Tick += OnAnimationFrame;
 
@@ -638,13 +339,19 @@ namespace AmbientSyncPC
                 ProcessPendingColorOnUiThread();
             };
 
+            // Light 650ms UI/NowPlaying/OpenRGB refresher (active tab updates smoothly when visible)
+            _mediaOpenRgbTimer = new System.Windows.Forms.Timer { Interval = 700 };
+            _mediaOpenRgbTimer.Tick += OnPeriodicMediaAndOpenRgbTick;
+            _mediaOpenRgbTimer.Start();
+
             FormClosing += (s, e) =>
             {
-                if (_cts != null) _cts.Cancel();
                 if (_cooldownTimer != null) _cooldownTimer.Stop();
                 if (_animTimer != null) _animTimer.Stop();
-                try { if (_tcpServer != null) _tcpServer.Stop(); } catch { }
-                try { if (_udpServer != null) _udpServer.Close(); } catch { }
+                if (_mediaOpenRgbTimer != null) _mediaOpenRgbTimer.Stop();
+                if (_bridge != null) _bridge.Stop();
+                if (_audioEngine != null) _audioEngine.Dispose();
+                if (_openRgb != null) _openRgb.Dispose();
                 if (_trayIcon != null) _trayIcon.Visible = false;
             };
 
@@ -652,36 +359,129 @@ namespace AmbientSyncPC
             {
                 NativeMethods.EnableDarkTitleBar(Handle);
                 UpdateAdbLabelUi();
+                RefreshNowPlayingUi();
             };
 
-            AppendLog("Запущен MD3 Ambient Sync v1.8.3 на HTTP:" + _httpPort + " / UDP:" + _udpPort + " | IP: " + _cachedLanIp);
+            AppendLog("Запущен MD3 Ambient Sync " + PcConfigStore.UPDATE_TAG + " | HTTP:" + _httpPort + " | IP: " + _cachedLanIp);
             AppendLog(BuildMonitorSummary());
         }
 
-        private void BuildTab0Overview(BufferedPanel p)
+        private void BuildTab0OverviewMusic(BufferedPanel p)
         {
-            var lblTitle = new Label
+            p.Controls.Add(new Label
             {
-                Text = "Превью подключённых мониторов (живой цвет)",
-                Font = new Font("Segoe UI Semibold", 10f),
-                ForeColor = Color.FromArgb(208, 188, 255),
-                Location = new Point(16, 12),
+                Text = "Источник подсветки:",
+                Font = new Font("Segoe UI Semibold", 9.6f),
+                ForeColor = Color.FromArgb(165, 232, 255),
+                Location = new Point(16, 14),
                 AutoSize = true
-            };
-            p.Controls.Add(lblTitle);
+            });
 
+            _syncSourceCombo = new ComboBox
+            {
+                Location = new Point(172, 10),
+                Size = new Size(276, 28),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            _syncSourceCombo.Items.Add("📷 Камера телефона (классика)");
+            _syncSourceCombo.Items.Add("🎵 Музыка с ПК (без камеры)");
+            _syncSourceCombo.Items.Add("🌈 OpenRGB / Nollie + BLE (без скана)");
+            _syncSourceCombo.SelectedIndex = ModeToIndex(_config.SyncSourceMode);
+            _syncSourceCombo.SelectedIndexChanged += (s, e) =>
+            {
+                _config.SyncSourceMode = IndexToMode(_syncSourceCombo.SelectedIndex);
+                _config.SaveAndBumpVersion();
+                ApplySyncSourceEngineState();
+                ShowToast("Режим: " + _config.SyncSourceMode);
+            };
+            p.Controls.Add(_syncSourceCombo);
+
+            _musicPaletteCombo = new ComboBox
+            {
+                Location = new Point(458, 10),
+                Size = new Size(192, 28),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            _musicPaletteCombo.Items.Add("❄ Зимнее сияние");
+            _musicPaletteCombo.Items.Add("💜 Неон Клуб");
+            _musicPaletteCombo.Items.Add("☕ Тёплый Лоу-Фай");
+            _musicPaletteCombo.Items.Add("🧊 Кибер Лёд");
+            _musicPaletteCombo.SelectedIndex = PaletteToIndex(_config.MusicPalette);
+            _musicPaletteCombo.SelectedIndexChanged += (s, e) =>
+            {
+                string[] keys = { "WINTER_AURORA", "NEON_CLUB", "WARM_LOFI", "CYBER_ICE" };
+                _config.MusicPalette = keys[Math.Max(0, Math.Min(3, _musicPaletteCombo.SelectedIndex))];
+                _config.SaveAndBumpVersion();
+                ApplySyncSourceEngineState();
+            };
+            p.Controls.Add(_musicPaletteCombo);
+
+            // Monitors preview left
             _monitorPreviewCanvas = new BufferedPanel
             {
-                Location = new Point(16, 38),
-                Size = new Size(340, 122),
-                BackColor = Color.FromArgb(18, 17, 23)
+                Location = new Point(16, 48),
+                Size = new Size(312, 126),
+                BackColor = Color.FromArgb(16, 20, 30)
             };
             NativeMethods.ApplyRoundRegion(_monitorPreviewCanvas, 16);
             _monitorPreviewCanvas.Paint += PaintMonitorPreviews;
             p.Controls.Add(_monitorPreviewCanvas);
 
-            var testBtn = MakeMd3Button("🎨 Тест цвета", 374, 38, 170, 38,
-                Color.FromArgb(79, 55, 139), Color.White);
+            // Live Audio Spectrum Box right
+            _musicSpectrumCanvas = new BufferedPanel
+            {
+                Location = new Point(338, 48),
+                Size = new Size(312, 126),
+                BackColor = Color.FromArgb(16, 20, 30)
+            };
+            NativeMethods.ApplyRoundRegion(_musicSpectrumCanvas, 16);
+            _musicSpectrumCanvas.Paint += PaintSpectrumCanvas;
+            p.Controls.Add(_musicSpectrumCanvas);
+
+            // Volume Control + Stream Audio Button Row
+            _volumeLabel = new Label
+            {
+                Text = "Громкость ПК: --%",
+                Font = new Font("Segoe UI Semibold", 9.6f),
+                ForeColor = Color.White,
+                Location = new Point(16, 190),
+                Size = new Size(156, 24)
+            };
+            p.Controls.Add(_volumeLabel);
+
+            var volDownBtn = MakeMd3Button("🔉 Тише (-10%)", 174, 184, 134, 34, Color.FromArgb(46, 56, 78), Color.White);
+            volDownBtn.Click += (s, e) =>
+            {
+                int v = _audioEngine.SetOrAdjustMasterVolume(-10, true);
+                RefreshNowPlayingUi();
+                ShowToast("Громкость ПК: " + v + "%");
+            };
+            p.Controls.Add(volDownBtn);
+
+            var volUpBtn = MakeMd3Button("🔊 Громче (+10%)", 316, 184, 140, 34, Color.FromArgb(46, 56, 78), Color.White);
+            volUpBtn.Click += (s, e) =>
+            {
+                int v = _audioEngine.SetOrAdjustMasterVolume(10, true);
+                RefreshNowPlayingUi();
+                ShowToast("Громкость ПК: " + v + "%");
+            };
+            p.Controls.Add(volUpBtn);
+
+            var phoneSpkBtn = MakeMd3Button("📱 Звук ПК на телефон", 464, 184, 186, 34, Color.FromArgb(35, 92, 108), Color.White);
+            phoneSpkBtn.Click += (s, e) =>
+            {
+                _config.EnqueuePhoneCommand("toggle_pc_audio", "toggle", "");
+                ShowToast("Команда вывода звука отправлена на телефон");
+                AppendLog("Отправлена команда трансляции звука ПК -> динамик телефона.");
+            };
+            p.Controls.Add(phoneSpkBtn);
+
+            // Quick color / restore action row
+            var testBtn = MakeMd3Button("🎨 Выбрать цвет", 16, 234, 152, 38, Color.FromArgb(65, 58, 128), Color.White);
             testBtn.Click += (s, e) =>
             {
                 using (var dlg = new ColorDialog { Color = _currentColor, FullOpen = true })
@@ -694,120 +494,528 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(testBtn);
 
-            var quickCycleBtn = MakeMd3Button("✨ Демо градиент", 374, 82, 170, 36,
-                Color.FromArgb(49, 45, 62), Color.FromArgb(230, 224, 233));
-            quickCycleBtn.Click += (s, e) =>
+            var winterBtn = MakeMd3Button("❄ Зимний пресет", 176, 234, 152, 38, Color.FromArgb(32, 92, 128), Color.White);
+            winterBtn.Click += (s, e) =>
             {
-                Color[] samples = { Color.FromArgb(0, 229, 255), Color.FromArgb(255, 42, 133), Color.FromArgb(0, 230, 118), Color.FromArgb(124, 77, 255) };
-                Color next = samples[(int)(DateTime.UtcNow.Ticks % samples.Length)];
-                QueueColor(next, "Демо пресет", true);
+                Color[] samples = { Color.FromArgb(0, 229, 255), Color.FromArgb(124, 212, 255), Color.FromArgb(0, 230, 155), Color.FromArgb(164, 125, 255) };
+                QueueColor(samples[(int)(DateTime.UtcNow.Ticks % samples.Length)], "Зимнее сияние", true);
             };
-            p.Controls.Add(quickCycleBtn);
+            p.Controls.Add(winterBtn);
 
-            var restoreBtn = MakeMd3Button("↺ Сбросить обои", 374, 124, 170, 36,
-                Color.FromArgb(54, 52, 59), Color.White);
+            var openRgbTestBtn = MakeMd3Button("🌈 Тест OpenRGB/Nollie", 336, 234, 166, 38, Color.FromArgb(52, 80, 66), Color.FromArgb(198, 255, 214));
+            openRgbTestBtn.Click += (s, e) => TestOpenRgbConnectionAsync();
+            p.Controls.Add(openRgbTestBtn);
+
+            var restoreBtn = MakeMd3Button("↺ Сбросить обои", 510, 234, 140, 38, Color.FromArgb(54, 52, 62), Color.White);
             restoreBtn.Click += (s, e) =>
             {
                 _wallpaper.RestoreOriginal();
-                ShowToast("Исходные обои восстановлены");
-                AppendLog("Восстановлены исходные обои на всех мониторах.");
+                ShowToast("Обои восстановлены");
             };
             p.Controls.Add(restoreBtn);
         }
 
-        private void BuildTab1Connection(BufferedPanel p)
+        private void BuildTab1GeminiDnsApps(BufferedPanel p)
+        {
+            p.Controls.Add(new Label
+            {
+                Text = "✨ Токен Google AI Studio (Gemini API) — переброс на телефон:",
+                Font = new Font("Segoe UI Semibold", 9.4f),
+                ForeColor = Color.FromArgb(170, 234, 255),
+                Location = new Point(16, 10),
+                AutoSize = true
+            });
+
+            _geminiTokenBox = new TextBox
+            {
+                Location = new Point(16, 32),
+                Size = new Size(390, 26),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                UseSystemPasswordChar = true,
+                Text = _config.GeminiApiKey
+            };
+            p.Controls.Add(_geminiTokenBox);
+
+            var eyeBtn = MakeMd3Button("👁", 412, 30, 38, 28, Color.FromArgb(44, 52, 68), Color.White);
+            eyeBtn.Click += (s, e) => { _geminiTokenBox.UseSystemPasswordChar = !_geminiTokenBox.UseSystemPasswordChar; };
+            p.Controls.Add(eyeBtn);
+
+            var pushTokenBtn = MakeMd3Button("📤 На телефон", 456, 30, 122, 28, Color.FromArgb(40, 102, 130), Color.White);
+            pushTokenBtn.Click += (s, e) =>
+            {
+                _config.GeminiApiKey = _geminiTokenBox.Text.Trim();
+                if (_geminiModelCombo.SelectedItem != null)
+                {
+                    _config.GeminiModel = PcConfigStore.NormalizeGeminiModel(_geminiModelCombo.SelectedItem.ToString());
+                }
+                _config.WakeWords = _wakeWordsBox.Text.Trim();
+                _config.SaveAndBumpVersion();
+                _config.EnqueuePhoneCommand("sync_token", _config.GeminiApiKey, _config.WakeWords);
+                _config.EnqueuePhoneCommand("set_gemini_model", _config.GeminiModel, "");
+                PushTokenAndPrefsOverAdbIfReady();
+                ShowToast("Токен и модель " + _config.GeminiModel + " отправлены!");
+                AppendLog("Gemini API (" + _config.GeminiModel + ") сохранён и передан на телефон.");
+            };
+            p.Controls.Add(pushTokenBtn);
+
+            var testGemBtn = MakeMd3Button("Тест", 584, 30, 66, 28, Color.FromArgb(52, 82, 68), Color.White);
+            testGemBtn.Click += (s, e) => TestGeminiTokenAsync(_geminiTokenBox.Text.Trim());
+            p.Controls.Add(testGemBtn);
+
+            p.Controls.Add(new Label
+            {
+                Text = "🤖 Модель:",
+                Font = new Font("Segoe UI Semibold", 9.0f),
+                ForeColor = Color.FromArgb(170, 234, 255),
+                Location = new Point(16, 70),
+                AutoSize = true
+            });
+
+            _geminiModelCombo = new ComboBox
+            {
+                Location = new Point(92, 66),
+                Size = new Size(314, 28),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            PopulateGeminiModelCombo(new[] { "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash" }, _config.GeminiModel);
+            _geminiModelCombo.SelectedIndexChanged += (s, e) =>
+            {
+                if (_updatingGeminiModelUi || _geminiModelCombo.SelectedItem == null) return;
+                _config.GeminiModel = PcConfigStore.NormalizeGeminiModel(_geminiModelCombo.SelectedItem.ToString());
+                _config.SaveAndBumpVersion();
+                _config.EnqueuePhoneCommand("set_gemini_model", _config.GeminiModel, "");
+                PushTokenAndPrefsOverAdbIfReady();
+                AppendLog("Модель Gemini переключена на: " + _config.GeminiModel);
+                ShowToast("Модель: " + _config.GeminiModel);
+            };
+            p.Controls.Add(_geminiModelCombo);
+
+            var refreshModelsBtn = MakeMd3Button("↻ Модели из API", 412, 65, 134, 28, Color.FromArgb(44, 52, 68), Color.White);
+            refreshModelsBtn.Click += (s, e) => RefreshGeminiModelsAsync(_geminiTokenBox.Text.Trim(), false);
+            p.Controls.Add(refreshModelsBtn);
+
+            var applyModelBtn = MakeMd3Button("📲 Применить", 552, 65, 98, 28, Color.FromArgb(46, 56, 78), Color.White);
+            applyModelBtn.Click += (s, e) =>
+            {
+                if (_geminiModelCombo.SelectedItem != null)
+                {
+                    _config.GeminiModel = PcConfigStore.NormalizeGeminiModel(_geminiModelCombo.SelectedItem.ToString());
+                }
+                _config.SaveAndBumpVersion();
+                _config.EnqueuePhoneCommand("set_gemini_model", _config.GeminiModel, "");
+                PushTokenAndPrefsOverAdbIfReady();
+                ShowToast("Применена модель " + _config.GeminiModel);
+            };
+            p.Controls.Add(applyModelBtn);
+
+            p.Controls.Add(new Label
+            {
+                Text = "🎙 Имена (через ,):",
+                Font = new Font("Segoe UI", 9.0f),
+                ForeColor = Color.FromArgb(208, 218, 232),
+                Location = new Point(16, 104),
+                AutoSize = true
+            });
+
+            _wakeWordsBox = new TextBox
+            {
+                Location = new Point(146, 102),
+                Size = new Size(364, 24),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Text = _config.WakeWords
+            };
+            p.Controls.Add(_wakeWordsBox);
+
+            var saveWakeBtn = MakeMd3Button("Сохранить имена", 518, 100, 132, 28, Color.FromArgb(46, 56, 78), Color.White);
+            saveWakeBtn.Click += (s, e) =>
+            {
+                _config.WakeWords = _wakeWordsBox.Text.Trim();
+                _config.SaveAndBumpVersion();
+                ShowToast("Слова активации обновлены");
+            };
+            p.Controls.Add(saveWakeBtn);
+
+            // Private DNS Bypass Box
+            p.Controls.Add(new Label
+            {
+                Text = "🌐 Частный DNS (обход ограничений, напр. xbox-dns.ru):",
+                Font = new Font("Segoe UI Semibold", 9.4f),
+                ForeColor = Color.FromArgb(170, 234, 255),
+                Location = new Point(16, 134),
+                AutoSize = true
+            });
+
+            _dnsHostBox = new TextBox
+            {
+                Location = new Point(16, 158),
+                Size = new Size(216, 26),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Text = _config.PrivateDnsHost
+            };
+            p.Controls.Add(_dnsHostBox);
+
+            var xboxBtn = MakeMd3Button("xbox-dns.ru", 238, 156, 102, 28, Color.FromArgb(44, 52, 68), Color.FromArgb(165, 240, 200));
+            xboxBtn.Click += (s, e) => { _dnsHostBox.Text = "xbox-dns.ru"; _dnsEnableChk.Checked = true; };
+            p.Controls.Add(xboxBtn);
+
+            _dnsEnableChk = new CheckBox
+            {
+                Text = "Вкл. на телефоне",
+                Location = new Point(348, 158),
+                Size = new Size(140, 24),
+                ForeColor = Color.White,
+                Checked = _config.PrivateDnsEnabled
+            };
+            p.Controls.Add(_dnsEnableChk);
+
+            var applyDnsBtn = MakeMd3Button("📲 Применить DNS", 494, 156, 156, 28, Color.FromArgb(52, 92, 114), Color.White);
+            applyDnsBtn.Click += (s, e) =>
+            {
+                _config.PrivateDnsHost = _dnsHostBox.Text.Trim();
+                _config.PrivateDnsEnabled = _dnsEnableChk.Checked;
+                _config.SaveAndBumpVersion();
+                _config.EnqueuePhoneCommand("set_dns", _config.PrivateDnsEnabled ? _config.PrivateDnsHost : "off", "");
+                ApplyPrivateDnsOverAdbAsync(_config.PrivateDnsEnabled ? _config.PrivateDnsHost : "off");
+                ShowToast(_config.PrivateDnsEnabled ? ("DNS: " + _config.PrivateDnsHost) : "Частный DNS выкл");
+            };
+            p.Controls.Add(applyDnsBtn);
+
+            // Remote Phone App Launcher
+            p.Controls.Add(new Label
+            {
+                Text = "📱 Открыть приложение на телефоне (удалённо с ПК):",
+                Font = new Font("Segoe UI Semibold", 9.4f),
+                ForeColor = Color.FromArgb(170, 234, 255),
+                Location = new Point(16, 192),
+                AutoSize = true
+            });
+
+            var btnSettings = MakeMd3Button("⚙ Настройки Android", 16, 214, 166, 30, Color.FromArgb(65, 58, 128), Color.White);
+            btnSettings.Click += (s, e) => LaunchOnPhone("open_settings", "android.settings.SETTINGS");
+            p.Controls.Add(btnSettings);
+
+            var btnDev = MakeMd3Button("🔧 Разработка", 188, 214, 118, 30, Color.FromArgb(44, 52, 68), Color.White);
+            btnDev.Click += (s, e) => LaunchOnPhone("open_settings", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS");
+            p.Controls.Add(btnDev);
+
+            var btnBat = MakeMd3Button("🔋 Батарея", 312, 214, 102, 30, Color.FromArgb(44, 52, 68), Color.White);
+            btnBat.Click += (s, e) => LaunchOnPhone("open_settings", "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS");
+            p.Controls.Add(btnBat);
+
+            var btnDnsSys = MakeMd3Button("🌐 Сеть", 420, 214, 86, 30, Color.FromArgb(44, 52, 68), Color.White);
+            btnDnsSys.Click += (s, e) => LaunchOnPhone("open_settings", "android.settings.WIRELESS_SETTINGS");
+            p.Controls.Add(btnDnsSys);
+
+            var btnBackHome = MakeMd3Button("📱 Вернуть Часы", 512, 214, 138, 30, Color.FromArgb(35, 92, 108), Color.White);
+            btnBackHome.Click += (s, e) => LaunchOnPhone("open_app", "com.md3.ambientsync");
+            p.Controls.Add(btnBackHome);
+
+            _phoneAppsCombo = new ComboBox
+            {
+                Location = new Point(16, 254),
+                Size = new Size(346, 28),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            PopulateDefaultPhoneAppsCombo();
+            p.Controls.Add(_phoneAppsCombo);
+
+            var launchSelBtn = MakeMd3Button("▶ Открыть выбранное", 370, 252, 168, 30, Color.FromArgb(52, 82, 68), Color.White);
+            launchSelBtn.Click += (s, e) =>
+            {
+                string item = _phoneAppsCombo.SelectedItem as string;
+                if (string.IsNullOrEmpty(item)) return;
+                int pipe = item.LastIndexOf('(');
+                string pkg = pipe > 0 ? item.Substring(pipe + 1).TrimEnd(')') : item.Trim();
+                LaunchOnPhone("open_app", pkg);
+            };
+            p.Controls.Add(launchSelBtn);
+
+            var scanAppsBtn = MakeMd3Button("↻ Список", 544, 252, 106, 30, Color.FromArgb(44, 52, 68), Color.White);
+            scanAppsBtn.Click += (s, e) => FetchPhoneAppsViaAdbAsync();
+            p.Controls.Add(scanAppsBtn);
+        }
+
+        private void BuildTab2WorkspaceCodeStudio(BufferedPanel p)
+        {
+            p.Controls.Add(new Label
+            {
+                Text = "🧩 Конструктор рабочих столов для телефона (HTML / CSS / JS):",
+                Font = new Font("Segoe UI Semibold", 9.4f),
+                ForeColor = Color.FromArgb(170, 234, 255),
+                Location = new Point(16, 12),
+                AutoSize = true
+            });
+
+            _wsSelectCombo = new ComboBox
+            {
+                Location = new Point(16, 36),
+                Size = new Size(216, 28),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            _wsSelectCombo.SelectedIndexChanged += (s, e) =>
+            {
+                if (!_updatingWsUi) LoadSelectedWorkspaceIntoEditor();
+            };
+            p.Controls.Add(_wsSelectCombo);
+
+            var newWsBtn = MakeMd3Button("+ Новый", 238, 34, 84, 28, Color.FromArgb(52, 82, 68), Color.White);
+            newWsBtn.Click += (s, e) =>
+            {
+                var nw = PcConfigStore.CreateTemplate("winter_aurora");
+                nw.Id = "ws_custom_" + (DateTime.UtcNow.Ticks % 100000);
+                nw.Title = "Мой стол #" + (_config.Workspaces.Count + 1);
+                nw.Icon = "✨";
+                _config.Workspaces.Add(nw);
+                RefreshWorkspaceCombo(_config.Workspaces.Count - 1);
+                ShowToast("Создан новый рабочий стол");
+            };
+            p.Controls.Add(newWsBtn);
+
+            string[][] tplDefs = {
+                new[]{"❄ Снег", "winter_aurora"},
+                new[]{"🎵 Спектр", "music_viz"},
+                new[]{"🌈 Nollie", "nollie_panel"},
+                new[]{"✨ Gemini", "gemini_widget"}
+            };
+            int tx = 328;
+            foreach (var td in tplDefs)
+            {
+                string key = td[1];
+                var tb = MakeMd3Button(td[0], tx, 34, 78, 28, Color.FromArgb(44, 52, 68), Color.FromArgb(215, 240, 255));
+                tb.Click += (s, e) =>
+                {
+                    var tpl = PcConfigStore.CreateTemplate(key);
+                    _wsTitleBox.Text = tpl.Title;
+                    _wsIconBox.Text = tpl.Icon;
+                    _wsCodeBox.Text = (tpl.Code ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    _wsEnableChk.Checked = true;
+                };
+                p.Controls.Add(tb);
+                tx += 82;
+            }
+
+            _wsTitleBox = new TextBox
+            {
+                Location = new Point(16, 70),
+                Size = new Size(192, 24),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            p.Controls.Add(_wsTitleBox);
+
+            _wsIconBox = new TextBox
+            {
+                Location = new Point(214, 70),
+                Size = new Size(42, 24),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                TextAlign = HorizontalAlignment.Center
+            };
+            p.Controls.Add(_wsIconBox);
+
+            _wsEnableChk = new CheckBox
+            {
+                Text = "Показывать",
+                Location = new Point(264, 70),
+                Size = new Size(106, 24),
+                ForeColor = Color.White,
+                Checked = true
+            };
+            p.Controls.Add(_wsEnableChk);
+
+            var pushWsBtn = MakeMd3Button("📤 На телефон", 376, 68, 174, 28, Color.FromArgb(40, 102, 130), Color.White);
+            pushWsBtn.Click += (s, e) => SaveAndPushCurrentWorkspace();
+            p.Controls.Add(pushWsBtn);
+
+            var delWsBtn = MakeMd3Button("🗑 Удалить", 556, 68, 94, 28, Color.FromArgb(95, 36, 48), Color.White);
+            delWsBtn.Click += (s, e) => DeleteSelectedWorkspace();
+            p.Controls.Add(delWsBtn);
+
+            _wsCodeBox = new TextBox
+            {
+                Location = new Point(16, 102),
+                Size = new Size(634, 188),
+                Multiline = true,
+                ScrollBars = ScrollBars.Both,
+                WordWrap = false,
+                AcceptsReturn = true,
+                AcceptsTab = true,
+                BackColor = Color.FromArgb(12, 15, 22),
+                ForeColor = Color.FromArgb(196, 232, 248),
+                Font = new Font("Consolas", 8.5f),
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            p.Controls.Add(_wsCodeBox);
+
+            RefreshWorkspaceCombo(0);
+        }
+
+        private void BuildTab3AdbOpenRgbSettings(BufferedPanel p)
         {
             _monitorLabel = new Label
             {
                 Text = BuildMonitorSummary(),
-                Font = new Font("Segoe UI", 9.6f),
-                ForeColor = Color.FromArgb(230, 224, 233),
-                Location = new Point(16, 14),
-                Size = new Size(530, 26)
+                Font = new Font("Segoe UI", 9.2f),
+                ForeColor = Color.FromArgb(230, 236, 244),
+                Location = new Point(16, 12),
+                Size = new Size(634, 20)
             };
             p.Controls.Add(_monitorLabel);
 
             _adbLabel = new Label
             {
                 Text = "ADB: проверка... | Порт HTTP: " + _httpPort + " | UDP: " + _udpPort,
-                Font = new Font("Segoe UI Semibold", 9.8f),
-                ForeColor = Color.FromArgb(168, 218, 181),
-                Location = new Point(16, 44),
-                Size = new Size(530, 26)
+                Font = new Font("Segoe UI Semibold", 9.2f),
+                ForeColor = Color.FromArgb(168, 232, 194),
+                Location = new Point(16, 36),
+                Size = new Size(634, 20)
             };
             p.Controls.Add(_adbLabel);
 
-            var adbBtn = MakeMd3Button("🔌 Обновить ADB USB-туннель", 16, 82, 256, 38,
-                Color.FromArgb(79, 55, 139), Color.White);
+            var adbBtn = MakeMd3Button("🔌 Обновить ADB", 16, 62, 152, 32, Color.FromArgb(65, 58, 128), Color.White);
             adbBtn.Click += (s, e) => TriggerAdbSetupOnceAsync();
             p.Controls.Add(adbBtn);
 
-            var wizardBtn = MakeMd3Button("⚙ Установить ADB / APK (Мастер)", 286, 82, 260, 38,
-                Color.FromArgb(51, 68, 58), Color.FromArgb(182, 242, 200));
-            wizardBtn.Click += (s, e) => LaunchInstallerWizard();
-            p.Controls.Add(wizardBtn);
-
-            var fwBtn = MakeMd3Button("🛡 Открыть порты Брандмауэра", 16, 128, 256, 36,
-                Color.FromArgb(43, 41, 48), Color.FromArgb(208, 188, 255));
+            var fwBtn = MakeMd3Button("🛡 Порты", 174, 62, 114, 32, Color.FromArgb(44, 52, 68), Color.White);
             fwBtn.Click += (s, e) => OpenFirewallPorts();
             p.Controls.Add(fwBtn);
 
-            var copyIpBtn = MakeMd3Button("📋 Копировать IP: " + _cachedLanIp, 286, 128, 260, 36,
-                Color.FromArgb(43, 41, 48), Color.FromArgb(230, 224, 233));
+            var copyIpBtn = MakeMd3Button("📋 IP: " + _cachedLanIp, 294, 62, 168, 32, Color.FromArgb(44, 52, 68), Color.White);
             copyIpBtn.Click += (s, e) =>
             {
                 try { Clipboard.SetText(_cachedLanIp); ShowToast("IP скопирован: " + _cachedLanIp); } catch { }
             };
             p.Controls.Add(copyIpBtn);
-        }
 
-        private void BuildTab2Settings(BufferedPanel p)
-        {
+            var wizBtn = MakeMd3Button("⚙ Мастер / Установка", 468, 62, 182, 32, Color.FromArgb(52, 82, 68), Color.White);
+            wizBtn.Click += (s, e) => LaunchInstallerWizard();
+            p.Controls.Add(wizBtn);
+
+            // OpenRGB / Nollie section
             p.Controls.Add(new Label
             {
-                Text = "Стиль обоев:",
-                Location = new Point(16, 18),
+                Text = "OpenRGB / Nollie SDK (TCP):",
+                Location = new Point(16, 108),
                 AutoSize = true
             });
+            _openRgbHostBox = new TextBox
+            {
+                Location = new Point(188, 104),
+                Size = new Size(134, 24),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Text = _config.OpenRgbHost + ":" + _config.OpenRgbPort
+            };
+            p.Controls.Add(_openRgbHostBox);
 
+            _openRgbDirCombo = new ComboBox
+            {
+                Location = new Point(328, 103),
+                Size = new Size(192, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            _openRgbDirCombo.Items.Add("Отправлять в OpenRGB");
+            _openRgbDirCombo.Items.Add("Читать из OpenRGB → Тел.");
+            _openRgbDirCombo.SelectedIndex = (_config.OpenRgbDirection == "READ_FROM_OPENRGB") ? 1 : 0;
+            _openRgbDirCombo.SelectedIndexChanged += (s, e) =>
+            {
+                _config.OpenRgbDirection = (_openRgbDirCombo.SelectedIndex == 1) ? "READ_FROM_OPENRGB" : "MIRROR_TO_OPENRGB";
+                _config.SaveAndBumpVersion();
+            };
+            p.Controls.Add(_openRgbDirCombo);
+
+            var testOrgbBtn = MakeMd3Button("Тест OpenRGB", 526, 102, 124, 28, Color.FromArgb(52, 82, 68), Color.White);
+            testOrgbBtn.Click += (s, e) =>
+            {
+                ParseHostPort(_openRgbHostBox.Text, out _config.OpenRgbHost, out _config.OpenRgbPort);
+                _config.SaveAndBumpVersion();
+                TestOpenRgbConnectionAsync();
+            };
+            p.Controls.Add(testOrgbBtn);
+
+            _openRgbLabel = new Label
+            {
+                Text = _openRgb.StatusText,
+                Font = new Font("Segoe UI", 8.8f),
+                ForeColor = Color.FromArgb(165, 224, 245),
+                Location = new Point(16, 134),
+                Size = new Size(634, 18)
+            };
+            p.Controls.Add(_openRgbLabel);
+
+            // UI Design + Wallpaper Style + Stop Filter
+            p.Controls.Add(new Label { Text = "Дизайн (UI):", Location = new Point(16, 166), AutoSize = true });
+            _designCombo = new ComboBox
+            {
+                Location = new Point(136, 162),
+                Size = new Size(210, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            _designCombo.Items.Add("Material Design 3 Expressive");
+            _designCombo.Items.Add("Liquid Glass (Жидкое стекло)");
+            _designCombo.SelectedIndex = IsLiquidGlass() ? 1 : 0;
+            _designCombo.SelectedIndexChanged += (s, e) =>
+            {
+                _config.DesignStyle = _designCombo.SelectedIndex == 1 ? "LIQUID_GLASS" : "MD3_EXPRESSIVE";
+                _config.SaveAndBumpVersion();
+                ApplyDesignThemeColors();
+                ShowToast("Дизайн: " + _config.DesignStyle);
+            };
+            p.Controls.Add(_designCombo);
+
+            p.Controls.Add(new Label { Text = "Стиль обоев:", Location = new Point(16, 200), AutoSize = true });
             _styleCombo = new ComboBox
             {
-                Location = new Point(146, 14),
-                Size = new Size(220, 28),
+                Location = new Point(136, 196),
+                Size = new Size(210, 26),
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = Color.FromArgb(43, 41, 48),
+                BackColor = Color.FromArgb(36, 44, 62),
                 ForeColor = Color.White
             };
             _styleCombo.Items.Add("Точный цвет (заливка)");
             _styleCombo.Items.Add("MD3 Свечение (градиент)");
-            _styleCombo.SelectedIndex = 0;
+            _styleCombo.Items.Add("Liquid Glass (иней и блик)");
+            _styleCombo.SelectedIndex = 2;
             _styleCombo.SelectedIndexChanged += (s, e) =>
             {
-                _styleMode = _styleCombo.SelectedIndex == 1
-                    ? WallpaperStyleMode.Md3Glow
-                    : WallpaperStyleMode.SolidExact;
-                QueueColor(_currentColor, "Смена стиля", true);
+                if (_styleCombo.SelectedIndex == 0) _styleMode = WallpaperStyleMode.SolidExact;
+                else if (_styleCombo.SelectedIndex == 1) _styleMode = WallpaperStyleMode.Md3Glow;
+                else _styleMode = WallpaperStyleMode.LiquidGlass;
+                QueueColor(_currentColor, "Смена стиля обоев", true);
             };
             p.Controls.Add(_styleCombo);
 
-            p.Controls.Add(new Label
-            {
-                Text = "Стоп-фильтр:",
-                Location = new Point(16, 56),
-                AutoSize = true
-            });
-
+            p.Controls.Add(new Label { Text = "Стоп-фильтр:", Location = new Point(362, 166), AutoSize = true });
             _stopCombo = new ComboBox
             {
-                Location = new Point(146, 52),
-                Size = new Size(220, 28),
+                Location = new Point(458, 162),
+                Size = new Size(192, 26),
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = Color.FromArgb(43, 41, 48),
+                BackColor = Color.FromArgb(36, 44, 62),
                 ForeColor = Color.White
             };
             _stopCombo.Items.Add("Мягкий (Δ18)");
-            _stopCombo.Items.Add("Обычный (Δ32) — эконом CPU");
-            _stopCombo.Items.Add("Строгий (Δ55) — макс. тишина");
+            _stopCombo.Items.Add("Обычный (Δ32) — эконом");
+            _stopCombo.Items.Add("Строгий (Δ55)");
             _stopCombo.Items.Add("Выкл (порог Δ5)");
             _stopCombo.SelectedIndex = 1;
             _stopCombo.SelectedIndexChanged += (s, e) =>
@@ -819,25 +1027,480 @@ namespace AmbientSyncPC
                     case 3: _stopThreshold = 5; break;
                     default: _stopThreshold = 32; break;
                 }
-                AppendLog("Порог стоп-фильтра: Δ" + _stopThreshold);
             };
             p.Controls.Add(_stopCombo);
 
             _autostartChk = new CheckBox
             {
-                Text = "Запускать MD3 Ambient Sync автоматически при входе в Windows",
-                Location = new Point(16, 94),
-                Size = new Size(520, 26),
-                ForeColor = Color.FromArgb(230, 224, 233),
+                Text = "Автозапуск MD3 Ambient Sync при входе в Windows",
+                Location = new Point(16, 240),
+                Size = new Size(460, 26),
+                ForeColor = Color.FromArgb(230, 236, 244),
                 Checked = IsAutostartEnabled()
             };
             _autostartChk.CheckedChanged += (s, e) => SetAutostart(_autostartChk.Checked);
             p.Controls.Add(_autostartChk);
+        }
 
-            var wizardBtn = MakeMd3Button("🛠 Запустить Мастер установки (ADB + Ярлык)", 16, 128, 350, 36,
-                Color.FromArgb(79, 55, 139), Color.White);
-            wizardBtn.Click += (s, e) => LaunchInstallerWizard();
-            p.Controls.Add(wizardBtn);
+        private void ApplyDesignThemeColors()
+        {
+            bool lg = IsLiquidGlass();
+            BackColor = lg ? Color.FromArgb(12, 18, 28) : Color.FromArgb(18, 17, 23);
+            Color cardBg = lg ? Color.FromArgb(20, 30, 44) : Color.FromArgb(28, 26, 34);
+            _tabBarPanel.BackColor = lg ? Color.FromArgb(22, 34, 50) : Color.FromArgb(30, 28, 36);
+            _heroCanvas.BackColor = cardBg;
+            for (int i = 0; i < 4; i++) _tabPages[i].BackColor = cardBg;
+            _topHeader.Invalidate();
+            _tabBarPanel.Invalidate();
+            _heroCanvas.Invalidate();
+        }
+
+        private void ApplySyncSourceEngineState()
+        {
+            bool musicOn = string.Equals(_config.SyncSourceMode, "PC_MUSIC", StringComparison.OrdinalIgnoreCase);
+            _audioEngine.SetConfig(musicOn, _config.MusicPalette, _config.MusicSensitivity);
+            if (musicOn)
+            {
+                _sourceLabel.Text = "🎵 Активна синхронизация музыки ПК (" + _config.MusicPalette + ")";
+            }
+            else if (string.Equals(_config.SyncSourceMode, "OPENRGB_BLE", StringComparison.OrdinalIgnoreCase))
+            {
+                _sourceLabel.Text = "🌈 Режим OpenRGB / Nollie + BLE (скан камеры отключён)";
+                TestOpenRgbConnectionAsync();
+            }
+        }
+
+        private void OnMusicColorFrame(Color c, int bass, int mid, int high)
+        {
+            _bassVal = bass;
+            _midVal = mid;
+            _highVal = high;
+            if (string.Equals(_config.SyncSourceMode, "PC_MUSIC", StringComparison.OrdinalIgnoreCase))
+            {
+                QueueColor(c, string.Format("Музыка ПК (B:{0} M:{1} H:{2})", bass, mid, high), false);
+            }
+        }
+
+        private void OnPeriodicMediaAndOpenRgbTick(object sender, EventArgs e)
+        {
+            RefreshNowPlayingUi();
+            if (_musicSpectrumCanvas != null && _activeTab == 0 && _musicSpectrumCanvas.Visible)
+            {
+                _musicSpectrumCanvas.Invalidate();
+            }
+            if (string.Equals(_config.SyncSourceMode, "OPENRGB_BLE", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(_config.OpenRgbDirection, "READ_FROM_OPENRGB", StringComparison.OrdinalIgnoreCase))
+            {
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    Color c;
+                    if (_openRgb.TryReadDominantColor(_config.OpenRgbHost, _config.OpenRgbPort, out c))
+                    {
+                        QueueColor(c, "OpenRGB / Nollie", false);
+                    }
+                });
+            }
+        }
+
+        private void RefreshNowPlayingUi()
+        {
+            if (_nowPlayingLabel == null || _nowPlayingLabel.IsDisposed) return;
+            var np = _audioEngine.GetNowPlayingInfo();
+            int vol = _audioEngine.GetMasterVolumePercent();
+            string trackStr = string.IsNullOrEmpty(np.Title)
+                ? "🎵 Сейчас играет: (тишина)"
+                : (string.IsNullOrEmpty(np.Artist)
+                    ? string.Format("🎵 {0} [{1}]", np.Title, np.AppName)
+                    : string.Format("🎵 {0} — {1} [{2}]", np.Artist, np.Title, np.AppName));
+            if (_nowPlayingLabel.Text != trackStr) _nowPlayingLabel.Text = trackStr;
+            if (_volumeLabel != null && !_volumeLabel.IsDisposed)
+            {
+                string vs = "Громкость ПК: " + vol + "%";
+                if (_volumeLabel.Text != vs) _volumeLabel.Text = vs;
+            }
+            if (_openRgbLabel != null && !_openRgbLabel.IsDisposed && _openRgbLabel.Text != _openRgb.StatusText)
+            {
+                _openRgbLabel.Text = _openRgb.StatusText;
+            }
+        }
+
+        public bool OnIncomingPhoneColor(Color parsed, string source, bool manualBypass)
+        {
+            return QueueColor(parsed, source, manualBypass);
+        }
+
+        public void OnPhoneAppsUpdated()
+        {
+            try
+            {
+                if (IsHandleCreated && !IsDisposed)
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        var apps = _config.GetPhoneAppsSnapshot();
+                        if (apps.Count == 0 || _phoneAppsCombo == null) return;
+                        _phoneAppsCombo.Items.Clear();
+                        foreach (var a in apps)
+                        {
+                            _phoneAppsCombo.Items.Add(a.Label + " (" + a.PackageName + ")");
+                        }
+                        if (_phoneAppsCombo.Items.Count > 0) _phoneAppsCombo.SelectedIndex = 0;
+                        AppendLog("Получен список приложений с телефона (" + apps.Count + " шт.)");
+                    }));
+                }
+            }
+            catch { }
+        }
+
+        public void OnPhoneConfigUpdated()
+        {
+            try
+            {
+                if (IsHandleCreated && !IsDisposed)
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        _designCombo.SelectedIndex = IsLiquidGlass() ? 1 : 0;
+                        _syncSourceCombo.SelectedIndex = ModeToIndex(_config.SyncSourceMode);
+                        _dnsHostBox.Text = _config.PrivateDnsHost;
+                        _dnsEnableChk.Checked = _config.PrivateDnsEnabled;
+                        _wakeWordsBox.Text = _config.WakeWords;
+                        if (!string.IsNullOrEmpty(_config.GeminiApiKey)) _geminiTokenBox.Text = _config.GeminiApiKey;
+                        SelectOrAddGeminiModel(_config.GeminiModel);
+                        ApplyDesignThemeColors();
+                        ApplySyncSourceEngineState();
+                        RefreshWorkspaceCombo(0);
+                    }));
+                }
+            }
+            catch { }
+        }
+
+        private void RefreshWorkspaceCombo(int selectIdx)
+        {
+            if (_wsSelectCombo == null) return;
+            _updatingWsUi = true;
+            _wsSelectCombo.Items.Clear();
+            foreach (var w in _config.Workspaces)
+            {
+                _wsSelectCombo.Items.Add(w.Icon + " " + w.Title + (w.Enabled ? "" : " (скрыт)"));
+            }
+            if (_config.Workspaces.Count > 0)
+            {
+                _wsSelectCombo.SelectedIndex = Math.Max(0, Math.Min(_config.Workspaces.Count - 1, selectIdx));
+            }
+            _updatingWsUi = false;
+            LoadSelectedWorkspaceIntoEditor();
+        }
+
+        private void LoadSelectedWorkspaceIntoEditor()
+        {
+            int idx = _wsSelectCombo.SelectedIndex;
+            if (idx < 0 || idx >= _config.Workspaces.Count) return;
+            var w = _config.Workspaces[idx];
+            _wsTitleBox.Text = w.Title;
+            _wsIconBox.Text = w.Icon;
+            _wsEnableChk.Checked = w.Enabled;
+            _wsCodeBox.Text = (w.Code ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+        }
+
+        private void SaveAndPushCurrentWorkspace()
+        {
+            int idx = _wsSelectCombo.SelectedIndex;
+            if (idx < 0 || idx >= _config.Workspaces.Count) return;
+            var w = _config.Workspaces[idx];
+            w.Title = string.IsNullOrWhiteSpace(_wsTitleBox.Text) ? "Свой стол" : _wsTitleBox.Text.Trim();
+            w.Icon = string.IsNullOrWhiteSpace(_wsIconBox.Text) ? "✨" : _wsIconBox.Text.Trim();
+            w.Enabled = _wsEnableChk.Checked;
+            w.Code = _wsCodeBox.Text;
+            _config.SaveAndBumpVersion();
+            RefreshWorkspaceCombo(idx);
+            ShowToast("Стол отправлен на телефон!");
+            AppendLog("Рабочий стол «" + w.Title + "» сохранён и отправлен на телефон.");
+        }
+
+        private void DeleteSelectedWorkspace()
+        {
+            if (_config.Workspaces.Count <= 1) { ShowToast("Нужен хотя бы 1 стол"); return; }
+            int idx = _wsSelectCombo.SelectedIndex;
+            if (idx < 0 || idx >= _config.Workspaces.Count) return;
+            _config.Workspaces.RemoveAt(idx);
+            _config.SaveAndBumpVersion();
+            RefreshWorkspaceCombo(Math.Max(0, idx - 1));
+            ShowToast("Рабочий стол удалён");
+        }
+
+        private void PopulateDefaultPhoneAppsCombo()
+        {
+            _phoneAppsCombo.Items.Clear();
+            string[] presets = {
+                "Настройки Android (com.android.settings)",
+                "Chrome Браузер (com.android.chrome)",
+                "YouTube (com.google.android.youtube)",
+                "Magisk (com.topjohnwu.magisk)",
+                "MD3 Ambient Sync (com.md3.ambientsync)",
+                "VK X (ua.itaysonlab.vkx)",
+                "Файлы / Проводник (com.speedsoftware.rootexplorer)"
+            };
+            foreach (string s in presets) _phoneAppsCombo.Items.Add(s);
+            _phoneAppsCombo.SelectedIndex = 0;
+        }
+
+        private void FetchPhoneAppsViaAdbAsync()
+        {
+            _adbPath = ResolveBestAdbPath(_adbPath);
+            if (string.IsNullOrEmpty(_adbPath) || !File.Exists(_adbPath))
+            {
+                ShowToast("ADB не найден (жду через Wi-Fi)");
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string outStr = RunProcess(_adbPath, "shell \"pm list packages -3\"");
+                var list = new List<string>();
+                foreach (string line in outStr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (line.StartsWith("package:"))
+                    {
+                        string pkg = line.Substring(8).Trim();
+                        list.Add(pkg + " (" + pkg + ")");
+                    }
+                }
+                if (list.Count > 0 && IsHandleCreated && !IsDisposed)
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        _phoneAppsCombo.Items.Clear();
+                        _phoneAppsCombo.Items.Add("Настройки Android (com.android.settings)");
+                        foreach (string s in list) _phoneAppsCombo.Items.Add(s);
+                        _phoneAppsCombo.SelectedIndex = 0;
+                        ShowToast("Найдено приложений: " + list.Count);
+                    }));
+                }
+            });
+        }
+
+        private void LaunchOnPhone(string action, string target)
+        {
+            _config.EnqueuePhoneCommand(action, target, "");
+            _adbPath = ResolveBestAdbPath(_adbPath);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (!string.IsNullOrEmpty(_adbPath) && File.Exists(_adbPath))
+                {
+                    if (action == "open_settings")
+                    {
+                        RunProcess(_adbPath, "shell am start -a " + target);
+                    }
+                    else if (action == "open_app" && !string.IsNullOrEmpty(target))
+                    {
+                        RunProcess(_adbPath, "shell monkey -p " + target + " -c android.intent.category.LAUNCHER 1");
+                    }
+                }
+            });
+            ShowToast("Запуск: " + target);
+            AppendLog("Команда запуска на телефоне: " + action + " -> " + target);
+        }
+
+        private void ApplyPrivateDnsOverAdbAsync(string hostOrOff)
+        {
+            _adbPath = ResolveBestAdbPath(_adbPath);
+            if (string.IsNullOrEmpty(_adbPath) || !File.Exists(_adbPath)) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (hostOrOff == "off")
+                {
+                    RunProcess(_adbPath, "shell su -c \"settings put global private_dns_mode off\"");
+                }
+                else
+                {
+                    RunProcess(_adbPath, "shell su -c \"settings put global private_dns_mode hostname && settings put global private_dns_specifier " + hostOrOff + "\"");
+                }
+                AppendLogAsync("Private DNS на телефоне (ADB root): " + hostOrOff);
+            });
+        }
+
+        private void PushTokenAndPrefsOverAdbIfReady()
+        {
+            _adbPath = ResolveBestAdbPath(_adbPath);
+            if (string.IsNullOrEmpty(_adbPath) || !File.Exists(_adbPath)) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    // Trigger immediate reverse check + sync ping broadcast on phone
+                    RunProcess(_adbPath, "reverse tcp:" + _httpPort + " tcp:" + _httpPort);
+                    RunProcess(_adbPath, "shell am broadcast -a com.md3.ambientsync.SYNC_NOW");
+                }
+                catch { }
+            });
+        }
+
+        private void PopulateGeminiModelCombo(IEnumerable<string> models, string selectModel)
+        {
+            if (_geminiModelCombo == null) return;
+            _updatingGeminiModelUi = true;
+            try
+            {
+                _geminiModelCombo.Items.Clear();
+                string target = PcConfigStore.NormalizeGeminiModel(selectModel);
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (models != null)
+                {
+                    foreach (string raw in models)
+                    {
+                        string m = PcConfigStore.NormalizeGeminiModel(raw);
+                        if (!string.IsNullOrEmpty(m) && seen.Add(m))
+                        {
+                            _geminiModelCombo.Items.Add(m);
+                        }
+                    }
+                }
+                if (seen.Add(target)) _geminiModelCombo.Items.Insert(0, target);
+                int idx = _geminiModelCombo.Items.IndexOf(target);
+                if (idx >= 0) _geminiModelCombo.SelectedIndex = idx;
+                else if (_geminiModelCombo.Items.Count > 0) _geminiModelCombo.SelectedIndex = 0;
+            }
+            finally { _updatingGeminiModelUi = false; }
+        }
+
+        private void SelectOrAddGeminiModel(string modelId)
+        {
+            if (_geminiModelCombo == null) return;
+            _updatingGeminiModelUi = true;
+            try
+            {
+                string m = PcConfigStore.NormalizeGeminiModel(modelId);
+                int idx = _geminiModelCombo.Items.IndexOf(m);
+                if (idx < 0)
+                {
+                    _geminiModelCombo.Items.Insert(0, m);
+                    idx = 0;
+                }
+                _geminiModelCombo.SelectedIndex = idx;
+            }
+            finally { _updatingGeminiModelUi = false; }
+        }
+
+        private void RefreshGeminiModelsAsync(string key, bool silent)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                if (!silent) ShowToast("Сначала введите API-ключ Gemini!");
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string err;
+                var list = PcHttpBridge.FetchGeminiModelsFromApi(key, out err);
+                BeginInvoke(new Action(() =>
+                {
+                    if (list.Count > 0)
+                    {
+                        string current = PcConfigStore.NormalizeGeminiModel(_config.GeminiModel);
+                        if (!list.Contains(current)) current = list[0];
+                        PopulateGeminiModelCombo(list, current);
+                        _config.GeminiModel = current;
+                        _config.SaveAndBumpVersion();
+                        _config.EnqueuePhoneCommand("set_gemini_model", _config.GeminiModel, "");
+                        if (!silent) ShowToast("Загружено моделей из API: " + list.Count);
+                        AppendLog("Модели Gemini из Google AI Studio API (" + list.Count + "): " + string.Join(", ", list));
+                    }
+                    else
+                    {
+                        if (!silent) ShowToast("Не удалось получить модели API");
+                        AppendLog("Ошибка списка моделей Gemini API: " + err);
+                    }
+                }));
+            });
+        }
+
+        private void TestGeminiTokenAsync(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                ShowToast("Введите API-ключ Gemini!");
+                return;
+            }
+            string activeModel = PcConfigStore.NormalizeGeminiModel(
+                (_geminiModelCombo != null && _geminiModelCombo.SelectedItem != null)
+                    ? _geminiModelCombo.SelectedItem.ToString()
+                    : _config.GeminiModel);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    string url = "https://generativelanguage.googleapis.com/v1beta/models/"
+                        + Uri.EscapeDataString(activeModel) + ":generateContent?key=" + Uri.EscapeDataString(key);
+                    var req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Method = "POST";
+                    req.ContentType = "application/json";
+                    req.Timeout = 10000;
+                    byte[] body = Encoding.UTF8.GetBytes("{\"contents\":[{\"parts\":[{\"text\":\"Ответь одним словом: Готов\"}]}]}");
+                    using (var rs = req.GetRequestStream()) rs.Write(body, 0, body.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        BeginInvoke(new Action(() => ShowToast(activeModel + " OK (" + (int)resp.StatusCode + ")!")));
+                        AppendLogAsync("Проверка " + activeModel + ": УСПЕШНО (HTTP " + (int)resp.StatusCode + ").");
+                    }
+                    RefreshGeminiModelsAsync(key, true);
+                }
+                catch (Exception ex)
+                {
+                    BeginInvoke(new Action(() => ShowToast("Ошибка " + activeModel + " — жму список API...")));
+                    AppendLogAsync("Ошибка теста " + activeModel + ": " + ex.Message);
+                    RefreshGeminiModelsAsync(key, false);
+                }
+            });
+        }
+
+        private void TestOpenRgbConnectionAsync()
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool ok = _openRgb.EnsureConnectedAndRefresh(_config.OpenRgbHost, _config.OpenRgbPort, true);
+                if (ok) _openRgb.SetCustomModeOnAll();
+                AppendLogAsync(_openRgb.StatusText);
+                BeginInvoke(new Action(() =>
+                {
+                    RefreshNowPlayingUi();
+                    ShowToast(ok ? ("OpenRGB: " + _openRgb.ControllerCount + " устр.") : "OpenRGB (6742) не запущен");
+                }));
+            });
+        }
+
+        private static int ModeToIndex(string mode)
+        {
+            if (mode == "PC_MUSIC") return 1;
+            if (mode == "OPENRGB_BLE") return 2;
+            return 0;
+        }
+
+        private static string IndexToMode(int i)
+        {
+            if (i == 1) return "PC_MUSIC";
+            if (i == 2) return "OPENRGB_BLE";
+            return "CAMERA";
+        }
+
+        private static int PaletteToIndex(string pal)
+        {
+            if (pal == "NEON_CLUB") return 1;
+            if (pal == "WARM_LOFI") return 2;
+            if (pal == "CYBER_ICE") return 3;
+            return 0;
+        }
+
+        private static void ParseHostPort(string raw, out string host, out int port)
+        {
+            host = "127.0.0.1";
+            port = 6742;
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            string[] parts = raw.Trim().Split(':');
+            if (parts.Length >= 1 && !string.IsNullOrEmpty(parts[0])) host = parts[0].Trim();
+            if (parts.Length >= 2) int.TryParse(parts[1].Trim(), out port);
+            if (port <= 0) port = 6742;
         }
 
         private Button MakeMd3Button(string text, int x, int y, int w, int h, Color bg, Color fg)
@@ -850,22 +1513,22 @@ namespace AmbientSyncPC
                 FlatStyle = FlatStyle.Flat,
                 BackColor = bg,
                 ForeColor = fg,
-                Font = new Font("Segoe UI Semibold", 9.4f),
+                Font = new Font("Segoe UI Semibold", 9.0f),
                 Cursor = Cursors.Hand
             };
             btn.FlatAppearance.BorderSize = 0;
-            NativeMethods.ApplyRoundRegion(btn, 18);
+            NativeMethods.ApplyRoundRegion(btn, 16);
             return btn;
         }
 
-        private void SelectTab(int index)
+        public void SelectTab(int index)
         {
             _activeTab = index;
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 4; i++)
             {
                 _tabPages[i].Visible = (i == index);
             }
-            int tabW = Math.Max(1, _tabBarPanel.Width / 3);
+            int tabW = Math.Max(1, _tabBarPanel.Width / 4);
             _tabPillTargetX = index * tabW;
             StartAnimLoop();
         }
@@ -947,23 +1610,36 @@ namespace AmbientSyncPC
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int w = _tabBarPanel.Width;
             int h = _tabBarPanel.Height;
-            int tabW = Math.Max(1, w / 3);
+            int tabW = Math.Max(1, w / 4);
+            bool lg = IsLiquidGlass();
+
+            if (lg)
+            {
+                using (var glassPen = new Pen(Color.FromArgb(65, 220, 245, 255), 1.2f))
+                {
+                    g.DrawPath(glassPen, CreateRoundRect(1, 1, w - 3, h - 3, 18));
+                }
+            }
 
             int pillX = (int)Math.Round(_tabPillX) + 4;
             using (var path = CreateRoundRect(pillX, 4, tabW - 8, h - 8, 16))
-            using (var br = new SolidBrush(Color.FromArgb(79, 55, 139)))
+            using (var br = new SolidBrush(lg ? Color.FromArgb(44, 108, 138) : Color.FromArgb(79, 55, 139)))
             {
                 g.FillPath(br, path);
+                if (lg)
+                {
+                    using (var rim = new Pen(Color.FromArgb(145, 195, 248, 255), 1.2f)) g.DrawPath(rim, path);
+                }
             }
 
-            string[] names = { "◉ Обзор", "⇄ ADB и Сеть", "⚙ Настройки" };
-            using (var font = new Font("Segoe UI Semibold", 9.6f))
+            string[] names = { "◉ Обзор и Музыка", "✨ Gemini, DNS, App", "🧩 Столы (Код)", "⚙ ADB / OpenRGB" };
+            using (var font = new Font("Segoe UI Semibold", 8.9f))
             {
-                for (int i = 0; i < 3; i++)
+                for (int i = 0; i < 4; i++)
                 {
-                    Color fg = (i == _activeTab) ? Color.White : Color.FromArgb(202, 196, 208);
+                    Color fg = (i == _activeTab) ? Color.White : Color.FromArgb(198, 206, 218);
                     TextRenderer.DrawText(g, names[i], font, new Rectangle(i * tabW, 0, tabW, h),
-                        fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                        fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 }
             }
         }
@@ -972,9 +1648,23 @@ namespace AmbientSyncPC
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool lg = IsLiquidGlass();
+
+            if (lg)
+            {
+                using (var bgGrad = new LinearGradientBrush(new Rectangle(0, 0, _heroCanvas.Width, _heroCanvas.Height),
+                    Color.FromArgb(42, 180, 232, 255), Color.FromArgb(10, 255, 255, 255), 18f))
+                {
+                    g.FillRectangle(bgGrad, 0, 0, _heroCanvas.Width, _heroCanvas.Height);
+                }
+                using (var rim = new Pen(Color.FromArgb(95, 215, 248, 255), 1.5f))
+                {
+                    g.DrawPath(rim, CreateRoundRect(1, 1, _heroCanvas.Width - 3, _heroCanvas.Height - 3, 22));
+                }
+            }
 
             Color c = _animDisplayColor;
-            int cx = 64, cy = 66, rOuter = (int)(54 + _pulseGlow * 10);
+            int cx = 62, cy = 64, rOuter = (int)(52 + _pulseGlow * 10);
             if (_pulseGlow > 0.02f)
             {
                 using (var haloBr = new SolidBrush(Color.FromArgb((int)(90 * _pulseGlow), c)))
@@ -982,9 +1672,9 @@ namespace AmbientSyncPC
                     g.FillEllipse(haloBr, cx - rOuter, cy - rOuter, rOuter * 2, rOuter * 2);
                 }
             }
-            using (var path = CreateRoundRect(16, 18, 96, 96, 26))
+            using (var path = CreateRoundRect(16, 18, 92, 92, 24))
             using (var br = new SolidBrush(c))
-            using (var pen = new Pen(Color.FromArgb(140, 255, 255, 255), 1.5f))
+            using (var pen = new Pen(Color.FromArgb(170, 255, 255, 255), 1.6f))
             {
                 g.FillPath(br, path);
                 g.DrawPath(pen, path);
@@ -993,14 +1683,14 @@ namespace AmbientSyncPC
             if (_toastAlpha > 0.02f && !string.IsNullOrEmpty(_toastMessage))
             {
                 int a = (int)(225 * _toastAlpha);
-                using (var tPath = CreateRoundRect(_heroCanvas.Width - 235, 10, 222, 28, 14))
-                using (var tBr = new SolidBrush(Color.FromArgb(a, 55, 42, 92)))
-                using (var txtBr = new SolidBrush(Color.FromArgb((int)(255 * _toastAlpha), 240, 232, 255)))
-                using (var f = new Font("Segoe UI Semibold", 8.6f))
+                using (var tPath = CreateRoundRect(_heroCanvas.Width - 268, 10, 254, 28, 14))
+                using (var tBr = new SolidBrush(Color.FromArgb(a, 34, 66, 92)))
+                using (var txtBr = new SolidBrush(Color.FromArgb((int)(255 * _toastAlpha), 232, 248, 255)))
+                using (var f = new Font("Segoe UI Semibold", 8.4f))
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
                     g.FillPath(tBr, tPath);
-                    g.DrawString(_toastMessage, f, txtBr, new RectangleF(_heroCanvas.Width - 235, 10, 222, 28), sf);
+                    g.DrawString(_toastMessage, f, txtBr, new RectangleF(_heroCanvas.Width - 268, 10, 254, 28), sf);
                 }
             }
         }
@@ -1020,36 +1710,61 @@ namespace AmbientSyncPC
             {
                 int x = pad + i * (boxW + gap);
                 int y = pad + 4;
-                int h = totalH - 18;
+                int h = totalH - 20;
                 using (var path = CreateRoundRect(x, y, boxW, h, 14))
                 {
-                    if (_styleMode == WallpaperStyleMode.Md3Glow)
+                    if (_styleMode != WallpaperStyleMode.SolidExact)
                     {
                         using (var br = new LinearGradientBrush(new Rectangle(x, y, boxW, h),
-                            _animDisplayColor, Color.FromArgb(Math.Max(0, _animDisplayColor.R - 40), Math.Max(0, _animDisplayColor.G - 40), Math.Max(0, _animDisplayColor.B - 40)), 45f))
+                            _animDisplayColor, Color.FromArgb(Math.Max(0, _animDisplayColor.R - 45), Math.Max(0, _animDisplayColor.G - 45), Math.Max(0, _animDisplayColor.B - 45)), 45f))
                         {
                             g.FillPath(br, path);
                         }
                     }
                     else
                     {
-                        using (var br = new SolidBrush(_animDisplayColor))
-                        {
-                            g.FillPath(br, path);
-                        }
+                        using (var br = new SolidBrush(_animDisplayColor)) g.FillPath(br, path);
                     }
-                    using (var pen = new Pen(Color.FromArgb(140, 255, 255, 255), 1.5f))
-                    {
-                        g.DrawPath(pen, path);
-                    }
+                    using (var pen = new Pen(Color.FromArgb(140, 255, 255, 255), 1.4f)) g.DrawPath(pen, path);
                 }
                 string dimText = i < _wallpaper.Monitors.Count
                     ? string.Format("#{0} • {1}x{2}", i + 1, _wallpaper.Monitors[i].Rect.Width, _wallpaper.Monitors[i].Rect.Height)
                     : string.Format("Экран #{0}", i + 1);
-                using (var f = new Font("Segoe UI", 8.2f))
+                using (var f = new Font("Segoe UI", 8.0f))
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center })
                 {
-                    g.DrawString(dimText, f, Brushes.LightGray, x + boxW / 2f, y + h + 2, sf);
+                    g.DrawString(dimText, f, Brushes.LightGray, x + boxW / 2f, y + h + 3, sf);
+                }
+            }
+        }
+
+        private void PaintSpectrumCanvas(object sender, PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int w = _musicSpectrumCanvas.Width;
+            int h = _musicSpectrumCanvas.Height;
+            using (var f = new Font("Segoe UI Semibold", 8.8f))
+            {
+                g.DrawString("Аудио-спектр ПК (WASAPI Loopback)", f, Brushes.LightSkyBlue, 10, 8);
+            }
+            int[] vals = {
+                _bassVal, (_bassVal * 3 + _midVal) / 4, _midVal, (_midVal + _highVal) / 2,
+                _highVal, _bassVal / 2 + 12, _midVal / 2 + 14, _highVal / 2 + 10
+            };
+            int barW = 28;
+            int startX = 16;
+            for (int i = 0; i < vals.Length; i++)
+            {
+                int v = Math.Max(8, Math.Min(100, vals[i]));
+                int bh = (int)((h - 42) * (v / 100f));
+                int bx = startX + i * (barW + 8);
+                int by = h - 12 - bh;
+                using (var pth = CreateRoundRect(bx, by, barW, bh, 8))
+                using (var br = new LinearGradientBrush(new Rectangle(bx, by, barW, Math.Max(8, bh)),
+                    Color.FromArgb(124, 238, 255), _animDisplayColor, 90f))
+                {
+                    g.FillPath(br, pth);
                 }
             }
         }
@@ -1093,7 +1808,6 @@ namespace AmbientSyncPC
             }
             OpenFirewallPorts();
             TriggerAdbSetupOnceAsync();
-            ShowToast("Выполнена быстрая настройка ADB");
         }
 
         private void OpenFirewallPorts()
@@ -1107,10 +1821,7 @@ namespace AmbientSyncPC
                     AppendLogAsync("Правила брандмауэра применены (TCP 18493, UDP 18494).");
                     BeginInvoke(new Action(() => ShowToast("Брандмауэр настроен")));
                 }
-                catch (Exception ex)
-                {
-                    AppendLogAsync("Для правила брандмауэра нужны права администратора: " + ex.Message);
-                }
+                catch (Exception ex) { AppendLogAsync("Netsh: " + ex.Message); }
             });
         }
 
@@ -1249,10 +1960,14 @@ namespace AmbientSyncPC
                 StartAnimLoop();
 
                 int count = _wallpaper.ApplyColor(c, _styleMode);
+                if (!string.Equals(_config.OpenRgbDirection, "READ_FROM_OPENRGB", StringComparison.OrdinalIgnoreCase) && _openRgb.IsConnected)
+                {
+                    ThreadPool.QueueUserWorkItem(_ => _openRgb.PushColorToAll(c, _config.OpenRgbHost, _config.OpenRgbPort));
+                }
                 _hexLabel.Text = string.Format("#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B);
-                _rgbLabel.Text = string.Format("RGB({0}, {1}, {2}) • 0% CPU в простое", c.R, c.G, c.B);
+                _rgbLabel.Text = string.Format("RGB({0}, {1}, {2}) • {3}", c.R, c.G, c.B, IsLiquidGlass() ? "Liquid Glass" : "MD3 Expressive");
                 _sourceLabel.Text = sourceCopy + " • смен: " + pkgCopy + " • стоп: " + skipCopy;
-                AppendLog(string.Format("Обои обновлены ({0} монитора): {1} RGB({2},{3},{4})", count, _hexLabel.Text, c.R, c.G, c.B));
+                AppendLog(string.Format("Цвет ({0} мон.): {1} [{2}]", count, _hexLabel.Text, sourceCopy));
             }
             else if (!string.IsNullOrEmpty(stopTextCopy))
             {
@@ -1263,7 +1978,7 @@ namespace AmbientSyncPC
             UpdateAdbLabelUi();
         }
 
-        private bool QueueColor(Color c, string source, bool bypassStopSystem)
+        public bool QueueColor(Color c, string source, bool bypassStopSystem)
         {
             bool accepted = true;
             lock (_colorLock)
@@ -1296,221 +2011,6 @@ namespace AmbientSyncPC
             return accepted;
         }
 
-        private void StartServers()
-        {
-            _cts = new CancellationTokenSource();
-            var httpThread = new Thread(() => RunHttpLoop(_cts.Token)) { IsBackground = true };
-            httpThread.Start();
-
-            if (_httpPort == 18493)
-            {
-                var udpThread = new Thread(() => RunUdpDiscoveryLoop(_cts.Token)) { IsBackground = true };
-                udpThread.Start();
-            }
-        }
-
-        private void RunHttpLoop(CancellationToken token)
-        {
-            try
-            {
-                _tcpServer = new TcpListener(IPAddress.Any, _httpPort);
-                _tcpServer.Start();
-                while (!token.IsCancellationRequested)
-                {
-                    var client = _tcpServer.AcceptTcpClient();
-                    ThreadPool.QueueUserWorkItem(_ => HandleHttpClient(client));
-                }
-            }
-            catch (Exception ex)
-            {
-                if (!token.IsCancellationRequested) AppendLogAsync("HTTP ошибка: " + ex.Message);
-            }
-        }
-
-        private void HandleHttpClient(TcpClient client)
-        {
-            using (client)
-            {
-                client.ReceiveTimeout = 3500;
-                client.SendTimeout = 3500;
-                try
-                {
-                    using (var stream = client.GetStream())
-                    {
-                        byte[] buf = new byte[8192];
-                        int totalRead = 0;
-                        while (totalRead < buf.Length)
-                        {
-                            int n = stream.Read(buf, totalRead, buf.Length - totalRead);
-                            if (n <= 0) break;
-                            totalRead += n;
-                            if (Encoding.UTF8.GetString(buf, 0, totalRead).IndexOf("\r\n\r\n", StringComparison.Ordinal) >= 0) break;
-                        }
-                        if (totalRead == 0) return;
-
-                        string reqText = Encoding.UTF8.GetString(buf, 0, totalRead);
-                        int splitIdx = reqText.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                        string headersPart = splitIdx >= 0 ? reqText.Substring(0, splitIdx) : reqText;
-                        string bodyPart = splitIdx >= 0 ? reqText.Substring(splitIdx + 4) : string.Empty;
-
-                        var clMatch = Regex.Match(headersPart, @"Content-Length:\s*(\d+)", RegexOptions.IgnoreCase);
-                        int contentLen = clMatch.Success ? int.Parse(clMatch.Groups[1].Value) : 0;
-                        while (Encoding.UTF8.GetByteCount(bodyPart) < contentLen && totalRead < buf.Length)
-                        {
-                            int n = stream.Read(buf, totalRead, buf.Length - totalRead);
-                            if (n <= 0) break;
-                            totalRead += n;
-                            bodyPart = Encoding.UTF8.GetString(buf, splitIdx + 4, totalRead - (splitIdx + 4));
-                        }
-
-                        string firstLine = headersPart.Split('\n')[0].Trim();
-                        string responseJson;
-
-                        if (firstLine.StartsWith("GET /ping", StringComparison.OrdinalIgnoreCase) ||
-                            firstLine.StartsWith("GET /status", StringComparison.OrdinalIgnoreCase))
-                        {
-                            responseJson = string.Format(
-                                "{{\"ok\":true,\"version\":\"1.8.3\",\"monitors\":{0},\"hex\":\"#{1:X2}{2:X2}{3:X2}\"}}",
-                                _wallpaper.Monitors.Count,
-                                _currentColor.R, _currentColor.G, _currentColor.B
-                            );
-                        }
-                        else if (firstLine.StartsWith("GET /weather", StringComparison.OrdinalIgnoreCase))
-                        {
-                            responseJson = ProxyWeatherRequest(firstLine);
-                        }
-                        else if (firstLine.StartsWith("GET /geocode", StringComparison.OrdinalIgnoreCase))
-                        {
-                            responseJson = ProxyGeocodeRequest(firstLine);
-                        }
-                        else if (firstLine.StartsWith("POST /color", StringComparison.OrdinalIgnoreCase) ||
-                                 firstLine.StartsWith("GET /color", StringComparison.OrdinalIgnoreCase))
-                        {
-                            Color parsed;
-                            bool manualBypass = bodyPart.IndexOf("\"manual\":true", StringComparison.OrdinalIgnoreCase) >= 0
-                                      || firstLine.IndexOf("manual=1", StringComparison.OrdinalIgnoreCase) >= 0;
-                            if (TryParseColor(firstLine + " " + bodyPart, out parsed))
-                            {
-                                string remoteIp = ((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString();
-                                string src = (remoteIp == "127.0.0.1" || remoteIp == "::1")
-                                    ? "USB ADB (Телефон)"
-                                    : "Wi-Fi (" + remoteIp + ")";
-                                bool accepted = QueueColor(parsed, src, manualBypass);
-                                responseJson = string.Format(
-                                    "{{\"ok\":true,\"skipped\":{0},\"applied\":\"#{1:X2}{2:X2}{3:X2}\",\"monitors\":{4}}}",
-                                    accepted ? "false" : "true",
-                                    parsed.R, parsed.G, parsed.B, _wallpaper.Monitors.Count
-                                );
-                            }
-                            else
-                            {
-                                responseJson = "{\"ok\":false,\"error\":\"invalid_color\"}";
-                            }
-                        }
-                        else
-                        {
-                            responseJson = "{\"ok\":true,\"service\":\"md3-ambient-sync\",\"version\":\"1.8.3\"}";
-                        }
-
-                        byte[] bodyBytes = Encoding.UTF8.GetBytes(responseJson);
-                        string header = "HTTP/1.1 200 OK\r\n" +
-                                        "Content-Type: application/json; charset=utf-8\r\n" +
-                                        "Content-Length: " + bodyBytes.Length + "\r\n" +
-                                        "Connection: close\r\n\r\n";
-                        byte[] headerBytes = Encoding.ASCII.GetBytes(header);
-                        stream.Write(headerBytes, 0, headerBytes.Length);
-                        stream.Write(bodyBytes, 0, bodyBytes.Length);
-                    }
-                }
-                catch { }
-            }
-        }
-
-        private static string ProxyWeatherRequest(string firstLine)
-        {
-            try
-            {
-                var latM = Regex.Match(firstLine, @"lat=([\-0-9\.]+)");
-                var lonM = Regex.Match(firstLine, @"lon=([\-0-9\.]+)");
-                string lat = latM.Success ? latM.Groups[1].Value : "55.7558";
-                string lon = lonM.Success ? lonM.Groups[1].Value : "37.6173";
-                string url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
-                    + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day"
-                    + "&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=4";
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                using (var wc = new WebClient { Encoding = Encoding.UTF8 })
-                {
-                    return wc.DownloadString(url);
-                }
-            }
-            catch { return "{\"ok\":false}"; }
-        }
-
-        private static string ProxyGeocodeRequest(string firstLine)
-        {
-            try
-            {
-                var qM = Regex.Match(firstLine, @"q=([^&\s]+)");
-                string q = qM.Success ? qM.Groups[1].Value : "Moscow";
-                string url = "https://geocoding-api.open-meteo.com/v1/search?name=" + q + "&count=10&language=ru&format=json";
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                using (var wc = new WebClient { Encoding = Encoding.UTF8 })
-                {
-                    return wc.DownloadString(url);
-                }
-            }
-            catch { return "{\"results\":[]}"; }
-        }
-
-        private static bool TryParseColor(string input, out Color color)
-        {
-            color = Color.Empty;
-            var rm = Regex.Match(input, "\"r\"\\s*:\\s*(\\d+)");
-            var gm = Regex.Match(input, "\"g\"\\s*:\\s*(\\d+)");
-            var bm = Regex.Match(input, "\"b\"\\s*:\\s*(\\d+)");
-            if (rm.Success && gm.Success && bm.Success)
-            {
-                int r = Math.Min(255, Math.Max(0, int.Parse(rm.Groups[1].Value)));
-                int g = Math.Min(255, Math.Max(0, int.Parse(gm.Groups[1].Value)));
-                int b = Math.Min(255, Math.Max(0, int.Parse(bm.Groups[1].Value)));
-                color = Color.FromArgb(r, g, b);
-                return true;
-            }
-
-            var hm = Regex.Match(input, @"#?([0-9A-Fa-f]{6})");
-            if (hm.Success)
-            {
-                string hex = hm.Groups[1].Value;
-                int r = Convert.ToInt32(hex.Substring(0, 2), 16);
-                int g = Convert.ToInt32(hex.Substring(2, 2), 16);
-                int b = Convert.ToInt32(hex.Substring(4, 2), 16);
-                color = Color.FromArgb(r, g, b);
-                return true;
-            }
-            return false;
-        }
-
-        private void RunUdpDiscoveryLoop(CancellationToken token)
-        {
-            try
-            {
-                _udpServer = new UdpClient(_udpPort);
-                var ep = new IPEndPoint(IPAddress.Any, 0);
-                while (!token.IsCancellationRequested)
-                {
-                    byte[] data = _udpServer.Receive(ref ep);
-                    string msg = Encoding.UTF8.GetString(data);
-                    if (msg.StartsWith("MDSYNC_DISCOVER", StringComparison.Ordinal))
-                    {
-                        string reply = "MDSYNC_HERE:" + _httpPort + ":" + Environment.MachineName;
-                        byte[] replyBytes = Encoding.UTF8.GetBytes(reply);
-                        _udpServer.Send(replyBytes, replyBytes.Length, ep);
-                    }
-                }
-            }
-            catch { }
-        }
-
         private void TriggerAdbSetupOnceAsync()
         {
             _adbPath = ResolveBestAdbPath(_adbPath);
@@ -1539,7 +2039,7 @@ namespace AmbientSyncPC
                         if (!string.IsNullOrEmpty(readySerial))
                         {
                             RunProcess(_adbPath, "-s " + readySerial + " reverse tcp:" + _httpPort + " tcp:" + _httpPort);
-                            AppendLogAsync("ADB reverse tcp:" + _httpPort + " настроен для " + readySerial);
+                            AppendLogAsync("ADB reverse tcp:" + _httpPort + " настроен (" + readySerial + ")");
                             _adbStateText = "ADB: подключён (" + readySerial + ")";
                             BeginInvoke(new Action(() => ShowToast("ADB подключён: " + readySerial)));
                         }
@@ -1555,10 +2055,7 @@ namespace AmbientSyncPC
                         _adbStateText = "Wi-Fi LAN (установите ADB в Мастере)";
                     }
                 }
-                catch
-                {
-                    _adbStateText = "Wi-Fi LAN";
-                }
+                catch { _adbStateText = "Wi-Fi LAN"; }
                 try
                 {
                     if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(UpdateAdbLabelUi));
@@ -1582,7 +2079,7 @@ namespace AmbientSyncPC
             using (var p = Process.Start(psi))
             {
                 string outStr = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(3500);
+                p.WaitForExit(4500);
                 return outStr;
             }
         }
@@ -1594,11 +2091,11 @@ namespace AmbientSyncPC
             _logBox.AppendText(entry);
         }
 
-        private void AppendLogAsync(string line)
+        public void AppendLogAsync(string line)
         {
             try
             {
-                if (IsHandleCreated) BeginInvoke(new Action(() => AppendLog(line)));
+                if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => AppendLog(line)));
             }
             catch { }
         }
@@ -1620,17 +2117,13 @@ namespace AmbientSyncPC
             if (args.Length >= 2 && args[0] == "--apply-once")
             {
                 Color c;
-                if (!TryParseColor(args[1], out c)) return 2;
+                if (!PcHttpBridge.TryParseColor(args[1], out c)) return 2;
                 WallpaperStyleMode m = (args.Length >= 3 && args[2] == "glow")
                     ? WallpaperStyleMode.Md3Glow
                     : WallpaperStyleMode.SolidExact;
                 var mgr = new WallpaperManager(cacheDir);
                 int cnt = mgr.ApplyColor(c, m);
                 Console.WriteLine("APPLIED=" + cnt + " MONITORS=" + mgr.Monitors.Count);
-                foreach (var mon in mgr.Monitors)
-                {
-                    Console.WriteLine("MON " + mon.Index + " " + mon.Rect.Width + "x" + mon.Rect.Height + " " + mon.DevicePath);
-                }
                 return cnt > 0 ? 0 : 1;
             }
 
@@ -1646,30 +2139,34 @@ namespace AmbientSyncPC
             {
                 var mgr = new WallpaperManager(cacheDir);
                 Console.WriteLine("MONITORS=" + mgr.Monitors.Count);
-                foreach (var mon in mgr.Monitors)
-                {
-                    Console.WriteLine("MON " + mon.Index + " " + mon.Rect.Left + "," + mon.Rect.Top + " " + mon.Rect.Width + "x" + mon.Rect.Height + " CURR=" + mon.CurrentWallpaper + " ORIG=" + mon.OriginalWallpaper);
-                }
                 return 0;
             }
 
             string captureOut = null;
+            int captureTab = 0;
             int port = 18493;
             for (int i = 0; i < args.Length - 1; i++)
             {
                 if (args[i] == "--port") int.TryParse(args[i + 1], out port);
                 if (args[i] == "--capture-ui") captureOut = args[i + 1];
+                if (args[i] == "--capture-tab") int.TryParse(args[i + 1], out captureTab);
             }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            var form = new MainForm(cacheDir, adbPath, port);
+            var form = new MainForm(cacheDir, adbPath, port, !string.IsNullOrEmpty(captureOut));
             if (!string.IsNullOrEmpty(captureOut))
             {
                 form.Shown += (s, e) =>
                 {
-                    form.QueueColor(Color.FromArgb(0, 229, 255), "USB ADB (Galaxy S3 Duos)", true);
-                    var t = new System.Windows.Forms.Timer { Interval = 750 };
+                    form.SelectTab(captureTab);
+                    form._tabPillX = form._tabPillTargetX;
+                    form._tabBarPanel.Invalidate();
+                    form._bassVal = 78;
+                    form._midVal = 62;
+                    form._highVal = 45;
+                    form.QueueColor(Color.FromArgb(0, 229, 255), "Музыка ПК / USB ADB (v2.1.8.5)", true);
+                    var t = new System.Windows.Forms.Timer { Interval = 800 };
                     t.Tick += (s2, e2) =>
                     {
                         t.Stop();
@@ -1678,8 +2175,12 @@ namespace AmbientSyncPC
                             form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
                             bmp.Save(captureOut, ImageFormat.Png);
                         }
+                        if (form._bridge != null) form._bridge.Stop();
+                        if (form._audioEngine != null) form._audioEngine.Dispose();
+                        if (form._openRgb != null) form._openRgb.Dispose();
+                        if (form._trayIcon != null) form._trayIcon.Visible = false;
                         form._wallpaper.RestoreOriginal();
-                        Application.Exit();
+                        Environment.Exit(0);
                     };
                     t.Start();
                 };
