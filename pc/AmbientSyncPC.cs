@@ -89,6 +89,8 @@ namespace AmbientSyncPC
         private ComboBox _wsSelectCombo;
         private TextBox _wsTitleBox;
         private TextBox _wsIconBox;
+        private NumericUpDown _wsIconWNud;
+        private NumericUpDown _wsIconHNud;
         private CheckBox _wsEnableChk;
         private TextBox _wsCodeBox;
         private bool _updatingWsUi = false;
@@ -102,6 +104,12 @@ namespace AmbientSyncPC
         private ComboBox _designCombo;
         private ComboBox _styleCombo;
         private ComboBox _stopCombo;
+        private ComboBox _iconStyleCombo;
+        private NumericUpDown _globalIconWNud;
+        private NumericUpDown _globalIconHNud;
+        private ComboBox _fontPresetCombo;
+        private NumericUpDown _fontScaleNud;
+        private bool _updatingGlobalUi = false;
         private CheckBox _autostartChk;
         private TextBox _logBox;
         private NotifyIcon _trayIcon;
@@ -164,7 +172,7 @@ namespace AmbientSyncPC
         {
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
-            Text = "MD3 Ambient Sync v2.1.8.5 — Зимне-весёлое обновление";
+            Text = "MD3 Ambient Sync v2.2.0 — Мега-апдейт";
             Size = new Size(720, 740);
             MinimumSize = new Size(660, 680);
             StartPosition = FormStartPosition.CenterScreen;
@@ -188,16 +196,16 @@ namespace AmbientSyncPC
                 using (var fTitle = new Font("Segoe UI Semibold", 14.5f))
                 using (var fSub = new Font("Segoe UI", 8.6f))
                 {
-                    e.Graphics.DrawString("MD3 Ambient Sync  v2.1.8.5 ❄", fTitle, Brushes.White, 2, 1);
+                    e.Graphics.DrawString("MD3 Ambient Sync  v2.2.0", fTitle, Brushes.White, 2, 1);
                     e.Graphics.DrawString(
-                        "Зимне-весёлое обновление • " + (lg ? "Liquid Glass" : "MD3 Expressive")
+                        "Мега-апдейт • " + (lg ? "Liquid Glass" : "MD3 Expressive")
                         + " • Музыка • Gemini API • OpenRGB",
                         fSub, br, 3, 29);
                 }
             };
             Controls.Add(_topHeader);
 
-            var setupHeaderBtn = MakeMd3Button("⚙ Мастер / ADB", 522, 18, 162, 34,
+            var setupHeaderBtn = MakeMd3Button("Мастер / ADB", 522, 18, 162, 34,
                 Color.FromArgb(46, 82, 118), Color.White);
             setupHeaderBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             setupHeaderBtn.Click += (s, e) => LaunchInstallerWizard();
@@ -270,7 +278,7 @@ namespace AmbientSyncPC
 
             _nowPlayingLabel = new Label
             {
-                Text = "🎵 Сейчас играет: (не обнаружено)",
+                Text = "Сейчас играет: (не обнаружено)",
                 Font = new Font("Segoe UI Semibold", 9.2f),
                 ForeColor = Color.FromArgb(182, 242, 200),
                 BackColor = Color.Transparent,
@@ -319,7 +327,7 @@ namespace AmbientSyncPC
             _trayIcon = new NotifyIcon
             {
                 Icon = SystemIcons.Application,
-                Text = "MD3 Ambient Sync v2.1.8.5",
+                Text = "MD3 Ambient Sync v2.2.0",
                 Visible = true
             };
             var trayMenu = new ContextMenuStrip();
@@ -385,9 +393,9 @@ namespace AmbientSyncPC
                 BackColor = Color.FromArgb(36, 44, 62),
                 ForeColor = Color.White
             };
-            _syncSourceCombo.Items.Add("📷 Камера телефона (классика)");
-            _syncSourceCombo.Items.Add("🎵 Музыка с ПК (без камеры)");
-            _syncSourceCombo.Items.Add("🌈 OpenRGB / Nollie + BLE (без скана)");
+            _syncSourceCombo.Items.Add("Камера телефона (классика)");
+            _syncSourceCombo.Items.Add("Музыка с ПК (без камеры)");
+            _syncSourceCombo.Items.Add("OpenRGB / Nollie + BLE (без скана)");
             _syncSourceCombo.SelectedIndex = ModeToIndex(_config.SyncSourceMode);
             _syncSourceCombo.SelectedIndexChanged += (s, e) =>
             {
@@ -406,10 +414,10 @@ namespace AmbientSyncPC
                 BackColor = Color.FromArgb(36, 44, 62),
                 ForeColor = Color.White
             };
-            _musicPaletteCombo.Items.Add("❄ Зимнее сияние");
-            _musicPaletteCombo.Items.Add("💜 Неон Клуб");
-            _musicPaletteCombo.Items.Add("☕ Тёплый Лоу-Фай");
-            _musicPaletteCombo.Items.Add("🧊 Кибер Лёд");
+            _musicPaletteCombo.Items.Add("Зимнее сияние");
+            _musicPaletteCombo.Items.Add("Неон Клуб");
+            _musicPaletteCombo.Items.Add("Тёплый Лоу-Фай");
+            _musicPaletteCombo.Items.Add("Кибер Лёд");
             _musicPaletteCombo.SelectedIndex = PaletteToIndex(_config.MusicPalette);
             _musicPaletteCombo.SelectedIndexChanged += (s, e) =>
             {
@@ -453,7 +461,7 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(_volumeLabel);
 
-            var volDownBtn = MakeMd3Button("🔉 Тише (-10%)", 174, 184, 134, 34, Color.FromArgb(46, 56, 78), Color.White);
+            var volDownBtn = MakeMd3Button("Тише (-10%)", 174, 184, 134, 34, Color.FromArgb(46, 56, 78), Color.White);
             volDownBtn.Click += (s, e) =>
             {
                 int v = _audioEngine.SetOrAdjustMasterVolume(-10, true);
@@ -462,7 +470,7 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(volDownBtn);
 
-            var volUpBtn = MakeMd3Button("🔊 Громче (+10%)", 316, 184, 140, 34, Color.FromArgb(46, 56, 78), Color.White);
+            var volUpBtn = MakeMd3Button("Громче (+10%)", 316, 184, 140, 34, Color.FromArgb(46, 56, 78), Color.White);
             volUpBtn.Click += (s, e) =>
             {
                 int v = _audioEngine.SetOrAdjustMasterVolume(10, true);
@@ -471,7 +479,7 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(volUpBtn);
 
-            var phoneSpkBtn = MakeMd3Button("📱 Звук ПК на телефон", 464, 184, 186, 34, Color.FromArgb(35, 92, 108), Color.White);
+            var phoneSpkBtn = MakeMd3Button("Звук ПК на телефон", 464, 184, 186, 34, Color.FromArgb(35, 92, 108), Color.White);
             phoneSpkBtn.Click += (s, e) =>
             {
                 _config.EnqueuePhoneCommand("toggle_pc_audio", "toggle", "");
@@ -481,7 +489,7 @@ namespace AmbientSyncPC
             p.Controls.Add(phoneSpkBtn);
 
             // Quick color / restore action row
-            var testBtn = MakeMd3Button("🎨 Выбрать цвет", 16, 234, 152, 38, Color.FromArgb(65, 58, 128), Color.White);
+            var testBtn = MakeMd3Button("Выбрать цвет", 16, 234, 152, 38, Color.FromArgb(65, 58, 128), Color.White);
             testBtn.Click += (s, e) =>
             {
                 using (var dlg = new ColorDialog { Color = _currentColor, FullOpen = true })
@@ -494,7 +502,7 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(testBtn);
 
-            var winterBtn = MakeMd3Button("❄ Зимний пресет", 176, 234, 152, 38, Color.FromArgb(32, 92, 128), Color.White);
+            var winterBtn = MakeMd3Button("Зимний пресет", 176, 234, 152, 38, Color.FromArgb(32, 92, 128), Color.White);
             winterBtn.Click += (s, e) =>
             {
                 Color[] samples = { Color.FromArgb(0, 229, 255), Color.FromArgb(124, 212, 255), Color.FromArgb(0, 230, 155), Color.FromArgb(164, 125, 255) };
@@ -502,11 +510,11 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(winterBtn);
 
-            var openRgbTestBtn = MakeMd3Button("🌈 Тест OpenRGB/Nollie", 336, 234, 166, 38, Color.FromArgb(52, 80, 66), Color.FromArgb(198, 255, 214));
+            var openRgbTestBtn = MakeMd3Button("Тест OpenRGB/Nollie", 336, 234, 166, 38, Color.FromArgb(52, 80, 66), Color.FromArgb(198, 255, 214));
             openRgbTestBtn.Click += (s, e) => TestOpenRgbConnectionAsync();
             p.Controls.Add(openRgbTestBtn);
 
-            var restoreBtn = MakeMd3Button("↺ Сбросить обои", 510, 234, 140, 38, Color.FromArgb(54, 52, 62), Color.White);
+            var restoreBtn = MakeMd3Button("Сбросить обои", 510, 234, 140, 38, Color.FromArgb(54, 52, 62), Color.White);
             restoreBtn.Click += (s, e) =>
             {
                 _wallpaper.RestoreOriginal();
@@ -519,7 +527,7 @@ namespace AmbientSyncPC
         {
             p.Controls.Add(new Label
             {
-                Text = "✨ Токен Google AI Studio (Gemini API) — переброс на телефон:",
+                Text = "Токен Google AI Studio (Gemini API) — переброс на телефон:",
                 Font = new Font("Segoe UI Semibold", 9.4f),
                 ForeColor = Color.FromArgb(170, 234, 255),
                 Location = new Point(16, 10),
@@ -538,11 +546,11 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(_geminiTokenBox);
 
-            var eyeBtn = MakeMd3Button("👁", 412, 30, 38, 28, Color.FromArgb(44, 52, 68), Color.White);
+            var eyeBtn = MakeMd3Button("Вид", 412, 30, 42, 28, Color.FromArgb(44, 52, 68), Color.White);
             eyeBtn.Click += (s, e) => { _geminiTokenBox.UseSystemPasswordChar = !_geminiTokenBox.UseSystemPasswordChar; };
             p.Controls.Add(eyeBtn);
 
-            var pushTokenBtn = MakeMd3Button("📤 На телефон", 456, 30, 122, 28, Color.FromArgb(40, 102, 130), Color.White);
+            var pushTokenBtn = MakeMd3Button("На телефон", 458, 30, 120, 28, Color.FromArgb(40, 102, 130), Color.White);
             pushTokenBtn.Click += (s, e) =>
             {
                 _config.GeminiApiKey = _geminiTokenBox.Text.Trim();
@@ -566,7 +574,7 @@ namespace AmbientSyncPC
 
             p.Controls.Add(new Label
             {
-                Text = "🤖 Модель:",
+                Text = "Модель:",
                 Font = new Font("Segoe UI Semibold", 9.0f),
                 ForeColor = Color.FromArgb(170, 234, 255),
                 Location = new Point(16, 70),
@@ -594,11 +602,11 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(_geminiModelCombo);
 
-            var refreshModelsBtn = MakeMd3Button("↻ Модели из API", 412, 65, 134, 28, Color.FromArgb(44, 52, 68), Color.White);
+            var refreshModelsBtn = MakeMd3Button("Модели из API", 412, 65, 134, 28, Color.FromArgb(44, 52, 68), Color.White);
             refreshModelsBtn.Click += (s, e) => RefreshGeminiModelsAsync(_geminiTokenBox.Text.Trim(), false);
             p.Controls.Add(refreshModelsBtn);
 
-            var applyModelBtn = MakeMd3Button("📲 Применить", 552, 65, 98, 28, Color.FromArgb(46, 56, 78), Color.White);
+            var applyModelBtn = MakeMd3Button("Применить", 552, 65, 98, 28, Color.FromArgb(46, 56, 78), Color.White);
             applyModelBtn.Click += (s, e) =>
             {
                 if (_geminiModelCombo.SelectedItem != null)
@@ -614,7 +622,7 @@ namespace AmbientSyncPC
 
             p.Controls.Add(new Label
             {
-                Text = "🎙 Имена (через ,):",
+                Text = "Имена (через ,):",
                 Font = new Font("Segoe UI", 9.0f),
                 ForeColor = Color.FromArgb(208, 218, 232),
                 Location = new Point(16, 104),
@@ -644,7 +652,7 @@ namespace AmbientSyncPC
             // Private DNS Bypass Box
             p.Controls.Add(new Label
             {
-                Text = "🌐 Частный DNS (обход ограничений, напр. xbox-dns.ru):",
+                Text = "Частный DNS (обход ограничений, напр. xbox-dns.ru):",
                 Font = new Font("Segoe UI Semibold", 9.4f),
                 ForeColor = Color.FromArgb(170, 234, 255),
                 Location = new Point(16, 134),
@@ -676,7 +684,7 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(_dnsEnableChk);
 
-            var applyDnsBtn = MakeMd3Button("📲 Применить DNS", 494, 156, 156, 28, Color.FromArgb(52, 92, 114), Color.White);
+            var applyDnsBtn = MakeMd3Button("Применить DNS", 494, 156, 156, 28, Color.FromArgb(52, 92, 114), Color.White);
             applyDnsBtn.Click += (s, e) =>
             {
                 _config.PrivateDnsHost = _dnsHostBox.Text.Trim();
@@ -691,30 +699,30 @@ namespace AmbientSyncPC
             // Remote Phone App Launcher
             p.Controls.Add(new Label
             {
-                Text = "📱 Открыть приложение на телефоне (удалённо с ПК):",
+                Text = "Открыть приложение на телефоне (удалённо с ПК):",
                 Font = new Font("Segoe UI Semibold", 9.4f),
                 ForeColor = Color.FromArgb(170, 234, 255),
                 Location = new Point(16, 192),
                 AutoSize = true
             });
 
-            var btnSettings = MakeMd3Button("⚙ Настройки Android", 16, 214, 166, 30, Color.FromArgb(65, 58, 128), Color.White);
+            var btnSettings = MakeMd3Button("Настройки Android", 16, 214, 166, 30, Color.FromArgb(65, 58, 128), Color.White);
             btnSettings.Click += (s, e) => LaunchOnPhone("open_settings", "android.settings.SETTINGS");
             p.Controls.Add(btnSettings);
 
-            var btnDev = MakeMd3Button("🔧 Разработка", 188, 214, 118, 30, Color.FromArgb(44, 52, 68), Color.White);
+            var btnDev = MakeMd3Button("Разработка", 188, 214, 118, 30, Color.FromArgb(44, 52, 68), Color.White);
             btnDev.Click += (s, e) => LaunchOnPhone("open_settings", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS");
             p.Controls.Add(btnDev);
 
-            var btnBat = MakeMd3Button("🔋 Батарея", 312, 214, 102, 30, Color.FromArgb(44, 52, 68), Color.White);
+            var btnBat = MakeMd3Button("Батарея", 312, 214, 102, 30, Color.FromArgb(44, 52, 68), Color.White);
             btnBat.Click += (s, e) => LaunchOnPhone("open_settings", "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS");
             p.Controls.Add(btnBat);
 
-            var btnDnsSys = MakeMd3Button("🌐 Сеть", 420, 214, 86, 30, Color.FromArgb(44, 52, 68), Color.White);
+            var btnDnsSys = MakeMd3Button("Сеть", 420, 214, 86, 30, Color.FromArgb(44, 52, 68), Color.White);
             btnDnsSys.Click += (s, e) => LaunchOnPhone("open_settings", "android.settings.WIRELESS_SETTINGS");
             p.Controls.Add(btnDnsSys);
 
-            var btnBackHome = MakeMd3Button("📱 Вернуть Часы", 512, 214, 138, 30, Color.FromArgb(35, 92, 108), Color.White);
+            var btnBackHome = MakeMd3Button("Вернуть Часы", 512, 214, 138, 30, Color.FromArgb(35, 92, 108), Color.White);
             btnBackHome.Click += (s, e) => LaunchOnPhone("open_app", "com.md3.ambientsync");
             p.Controls.Add(btnBackHome);
 
@@ -729,7 +737,7 @@ namespace AmbientSyncPC
             PopulateDefaultPhoneAppsCombo();
             p.Controls.Add(_phoneAppsCombo);
 
-            var launchSelBtn = MakeMd3Button("▶ Открыть выбранное", 370, 252, 168, 30, Color.FromArgb(52, 82, 68), Color.White);
+            var launchSelBtn = MakeMd3Button("Открыть выбранное", 370, 252, 168, 30, Color.FromArgb(52, 82, 68), Color.White);
             launchSelBtn.Click += (s, e) =>
             {
                 string item = _phoneAppsCombo.SelectedItem as string;
@@ -740,7 +748,7 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(launchSelBtn);
 
-            var scanAppsBtn = MakeMd3Button("↻ Список", 544, 252, 106, 30, Color.FromArgb(44, 52, 68), Color.White);
+            var scanAppsBtn = MakeMd3Button("Список", 544, 252, 106, 30, Color.FromArgb(44, 52, 68), Color.White);
             scanAppsBtn.Click += (s, e) => FetchPhoneAppsViaAdbAsync();
             p.Controls.Add(scanAppsBtn);
         }
@@ -749,7 +757,7 @@ namespace AmbientSyncPC
         {
             p.Controls.Add(new Label
             {
-                Text = "🧩 Конструктор рабочих столов для телефона (HTML / CSS / JS):",
+                Text = "Конструктор рабочих столов для телефона (HTML / CSS / JS):",
                 Font = new Font("Segoe UI Semibold", 9.4f),
                 ForeColor = Color.FromArgb(170, 234, 255),
                 Location = new Point(16, 12),
@@ -776,7 +784,7 @@ namespace AmbientSyncPC
                 var nw = PcConfigStore.CreateTemplate("winter_aurora");
                 nw.Id = "ws_custom_" + (DateTime.UtcNow.Ticks % 100000);
                 nw.Title = "Мой стол #" + (_config.Workspaces.Count + 1);
-                nw.Icon = "✨";
+                nw.Icon = "code";
                 _config.Workspaces.Add(nw);
                 RefreshWorkspaceCombo(_config.Workspaces.Count - 1);
                 ShowToast("Создан новый рабочий стол");
@@ -784,10 +792,10 @@ namespace AmbientSyncPC
             p.Controls.Add(newWsBtn);
 
             string[][] tplDefs = {
-                new[]{"❄ Снег", "winter_aurora"},
-                new[]{"🎵 Спектр", "music_viz"},
-                new[]{"🌈 Nollie", "nollie_panel"},
-                new[]{"✨ Gemini", "gemini_widget"}
+                new[]{"Снег", "winter_aurora"},
+                new[]{"Спектр", "music_viz"},
+                new[]{"Nollie", "nollie_panel"},
+                new[]{"Gemini", "gemini_widget"}
             };
             int tx = 328;
             foreach (var td in tplDefs)
@@ -809,7 +817,7 @@ namespace AmbientSyncPC
             _wsTitleBox = new TextBox
             {
                 Location = new Point(16, 70),
-                Size = new Size(192, 24),
+                Size = new Size(146, 24),
                 BackColor = Color.FromArgb(16, 20, 30),
                 ForeColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle
@@ -818,8 +826,8 @@ namespace AmbientSyncPC
 
             _wsIconBox = new TextBox
             {
-                Location = new Point(214, 70),
-                Size = new Size(42, 24),
+                Location = new Point(166, 70),
+                Size = new Size(56, 24),
                 BackColor = Color.FromArgb(16, 20, 30),
                 ForeColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle,
@@ -827,21 +835,54 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(_wsIconBox);
 
+            p.Controls.Add(new Label
+            {
+                Text = "Ш×В:",
+                Font = new Font("Segoe UI", 8.0f),
+                ForeColor = Color.FromArgb(170, 215, 235),
+                Location = new Point(226, 73),
+                AutoSize = true
+            });
+
+            _wsIconWNud = new NumericUpDown
+            {
+                Location = new Point(258, 70),
+                Size = new Size(44, 24),
+                Minimum = 0,
+                Maximum = 72,
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            p.Controls.Add(_wsIconWNud);
+
+            _wsIconHNud = new NumericUpDown
+            {
+                Location = new Point(304, 70),
+                Size = new Size(44, 24),
+                Minimum = 0,
+                Maximum = 72,
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            p.Controls.Add(_wsIconHNud);
+
             _wsEnableChk = new CheckBox
             {
-                Text = "Показывать",
-                Location = new Point(264, 70),
-                Size = new Size(106, 24),
+                Text = "Вкл",
+                Location = new Point(354, 70),
+                Size = new Size(56, 24),
                 ForeColor = Color.White,
                 Checked = true
             };
             p.Controls.Add(_wsEnableChk);
 
-            var pushWsBtn = MakeMd3Button("📤 На телефон", 376, 68, 174, 28, Color.FromArgb(40, 102, 130), Color.White);
+            var pushWsBtn = MakeMd3Button("На телефон", 414, 68, 138, 28, Color.FromArgb(40, 102, 130), Color.White);
             pushWsBtn.Click += (s, e) => SaveAndPushCurrentWorkspace();
             p.Controls.Add(pushWsBtn);
 
-            var delWsBtn = MakeMd3Button("🗑 Удалить", 556, 68, 94, 28, Color.FromArgb(95, 36, 48), Color.White);
+            var delWsBtn = MakeMd3Button("Удалить", 558, 68, 92, 28, Color.FromArgb(95, 36, 48), Color.White);
             delWsBtn.Click += (s, e) => DeleteSelectedWorkspace();
             p.Controls.Add(delWsBtn);
 
@@ -886,22 +927,22 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(_adbLabel);
 
-            var adbBtn = MakeMd3Button("🔌 Обновить ADB", 16, 62, 152, 32, Color.FromArgb(65, 58, 128), Color.White);
+            var adbBtn = MakeMd3Button("Обновить ADB", 16, 62, 152, 32, Color.FromArgb(65, 58, 128), Color.White);
             adbBtn.Click += (s, e) => TriggerAdbSetupOnceAsync();
             p.Controls.Add(adbBtn);
 
-            var fwBtn = MakeMd3Button("🛡 Порты", 174, 62, 114, 32, Color.FromArgb(44, 52, 68), Color.White);
+            var fwBtn = MakeMd3Button("Порты", 174, 62, 114, 32, Color.FromArgb(44, 52, 68), Color.White);
             fwBtn.Click += (s, e) => OpenFirewallPorts();
             p.Controls.Add(fwBtn);
 
-            var copyIpBtn = MakeMd3Button("📋 IP: " + _cachedLanIp, 294, 62, 168, 32, Color.FromArgb(44, 52, 68), Color.White);
+            var copyIpBtn = MakeMd3Button("IP: " + _cachedLanIp, 294, 62, 168, 32, Color.FromArgb(44, 52, 68), Color.White);
             copyIpBtn.Click += (s, e) =>
             {
                 try { Clipboard.SetText(_cachedLanIp); ShowToast("IP скопирован: " + _cachedLanIp); } catch { }
             };
             p.Controls.Add(copyIpBtn);
 
-            var wizBtn = MakeMd3Button("⚙ Мастер / Установка", 468, 62, 182, 32, Color.FromArgb(52, 82, 68), Color.White);
+            var wizBtn = MakeMd3Button("Мастер / Установка", 468, 62, 182, 32, Color.FromArgb(52, 82, 68), Color.White);
             wizBtn.Click += (s, e) => LaunchInstallerWizard();
             p.Controls.Add(wizBtn);
 
@@ -1030,16 +1071,112 @@ namespace AmbientSyncPC
             };
             p.Controls.Add(_stopCombo);
 
+            p.Controls.Add(new Label { Text = "Стиль иконок:", Location = new Point(362, 200), AutoSize = true });
+            _iconStyleCombo = new ComboBox
+            {
+                Location = new Point(458, 196),
+                Size = new Size(192, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            _iconStyleCombo.Items.Add("Material Design 3");
+            _iconStyleCombo.Items.Add("Nothing Style");
+            _iconStyleCombo.Items.Add("iOS Clean Style");
+            _iconStyleCombo.SelectedIndex = IconStyleToIndex(_config.IconStyle);
+            _iconStyleCombo.SelectedIndexChanged += (s, e) =>
+            {
+                if (_updatingGlobalUi) return;
+                _config.IconStyle = IndexToIconStyle(_iconStyleCombo.SelectedIndex);
+                _config.SaveAndBumpVersion();
+                ShowToast("Иконки: " + _config.IconStyle);
+            };
+            p.Controls.Add(_iconStyleCombo);
+
+            p.Controls.Add(new Label { Text = "Иконки (Ш×В dp):", Location = new Point(16, 234), AutoSize = true });
+            _globalIconWNud = new NumericUpDown
+            {
+                Location = new Point(136, 230),
+                Size = new Size(64, 24),
+                Minimum = 16,
+                Maximum = 72,
+                Value = Math.Max(16, Math.Min(72, _config.IconWidthDp)),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            _globalIconWNud.ValueChanged += (s, e) => OnGlobalTypographyOrIconChanged();
+            p.Controls.Add(_globalIconWNud);
+
+            p.Controls.Add(new Label { Text = "×", Location = new Point(204, 234), AutoSize = true });
+            _globalIconHNud = new NumericUpDown
+            {
+                Location = new Point(220, 230),
+                Size = new Size(64, 24),
+                Minimum = 16,
+                Maximum = 72,
+                Value = Math.Max(16, Math.Min(72, _config.IconHeightDp)),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            _globalIconHNud.ValueChanged += (s, e) => OnGlobalTypographyOrIconChanged();
+            p.Controls.Add(_globalIconHNud);
+
+            p.Controls.Add(new Label { Text = "Шрифт / %:", Location = new Point(362, 234), AutoSize = true });
+            _fontPresetCombo = new ComboBox
+            {
+                Location = new Point(438, 230),
+                Size = new Size(146, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(36, 44, 62),
+                ForeColor = Color.White
+            };
+            _fontPresetCombo.Items.Add("Стандарт");
+            _fontPresetCombo.Items.Add("Округлый");
+            _fontPresetCombo.Items.Add("Моноширинный");
+            _fontPresetCombo.Items.Add("С засечками");
+            _fontPresetCombo.Items.Add("Узкий");
+            _fontPresetCombo.Items.Add("Свой TTF/OTF");
+            _fontPresetCombo.SelectedIndex = FontPresetToIndex(_config.FontPreset);
+            _fontPresetCombo.SelectedIndexChanged += (s, e) => OnGlobalTypographyOrIconChanged();
+            p.Controls.Add(_fontPresetCombo);
+
+            _fontScaleNud = new NumericUpDown
+            {
+                Location = new Point(590, 230),
+                Size = new Size(60, 24),
+                Minimum = 75,
+                Maximum = 145,
+                Increment = 5,
+                Value = Math.Max(75, Math.Min(145, _config.FontSizeScalePct)),
+                BackColor = Color.FromArgb(16, 20, 30),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            _fontScaleNud.ValueChanged += (s, e) => OnGlobalTypographyOrIconChanged();
+            p.Controls.Add(_fontScaleNud);
+
             _autostartChk = new CheckBox
             {
                 Text = "Автозапуск MD3 Ambient Sync при входе в Windows",
-                Location = new Point(16, 240),
-                Size = new Size(460, 26),
+                Location = new Point(16, 268),
+                Size = new Size(420, 24),
                 ForeColor = Color.FromArgb(230, 236, 244),
                 Checked = IsAutostartEnabled()
             };
             _autostartChk.CheckedChanged += (s, e) => SetAutostart(_autostartChk.Checked);
             p.Controls.Add(_autostartChk);
+
+            p.Controls.Add(new Label
+            {
+                Text = "Версия " + PcConfigStore.APP_VERSION + " • Мега-апдейт",
+                Font = new Font("Segoe UI Semibold", 8.6f),
+                ForeColor = Color.FromArgb(148, 224, 255),
+                Location = new Point(450, 270),
+                Size = new Size(200, 20),
+                TextAlign = ContentAlignment.MiddleRight
+            });
         }
 
         private void ApplyDesignThemeColors()
@@ -1061,11 +1198,11 @@ namespace AmbientSyncPC
             _audioEngine.SetConfig(musicOn, _config.MusicPalette, _config.MusicSensitivity);
             if (musicOn)
             {
-                _sourceLabel.Text = "🎵 Активна синхронизация музыки ПК (" + _config.MusicPalette + ")";
+                _sourceLabel.Text = "Активна синхронизация музыки ПК (" + _config.MusicPalette + ")";
             }
             else if (string.Equals(_config.SyncSourceMode, "OPENRGB_BLE", StringComparison.OrdinalIgnoreCase))
             {
-                _sourceLabel.Text = "🌈 Режим OpenRGB / Nollie + BLE (скан камеры отключён)";
+                _sourceLabel.Text = "Режим OpenRGB / Nollie + BLE (скан камеры отключён)";
                 TestOpenRgbConnectionAsync();
             }
         }
@@ -1108,10 +1245,10 @@ namespace AmbientSyncPC
             var np = _audioEngine.GetNowPlayingInfo();
             int vol = _audioEngine.GetMasterVolumePercent();
             string trackStr = string.IsNullOrEmpty(np.Title)
-                ? "🎵 Сейчас играет: (тишина)"
+                ? "Сейчас играет: (тишина)"
                 : (string.IsNullOrEmpty(np.Artist)
-                    ? string.Format("🎵 {0} [{1}]", np.Title, np.AppName)
-                    : string.Format("🎵 {0} — {1} [{2}]", np.Artist, np.Title, np.AppName));
+                    ? string.Format("Трек: {0} [{1}]", np.Title, np.AppName)
+                    : string.Format("Трек: {0} — {1} [{2}]", np.Artist, np.Title, np.AppName));
             if (_nowPlayingLabel.Text != trackStr) _nowPlayingLabel.Text = trackStr;
             if (_volumeLabel != null && !_volumeLabel.IsDisposed)
             {
@@ -1160,16 +1297,26 @@ namespace AmbientSyncPC
                 {
                     BeginInvoke(new Action(() =>
                     {
-                        _designCombo.SelectedIndex = IsLiquidGlass() ? 1 : 0;
-                        _syncSourceCombo.SelectedIndex = ModeToIndex(_config.SyncSourceMode);
-                        _dnsHostBox.Text = _config.PrivateDnsHost;
-                        _dnsEnableChk.Checked = _config.PrivateDnsEnabled;
-                        _wakeWordsBox.Text = _config.WakeWords;
-                        if (!string.IsNullOrEmpty(_config.GeminiApiKey)) _geminiTokenBox.Text = _config.GeminiApiKey;
-                        SelectOrAddGeminiModel(_config.GeminiModel);
-                        ApplyDesignThemeColors();
-                        ApplySyncSourceEngineState();
-                        RefreshWorkspaceCombo(0);
+                        _updatingGlobalUi = true;
+                        try
+                        {
+                            _designCombo.SelectedIndex = IsLiquidGlass() ? 1 : 0;
+                            _syncSourceCombo.SelectedIndex = ModeToIndex(_config.SyncSourceMode);
+                            if (_iconStyleCombo != null) _iconStyleCombo.SelectedIndex = IconStyleToIndex(_config.IconStyle);
+                            if (_globalIconWNud != null) _globalIconWNud.Value = Math.Max(16, Math.Min(72, _config.IconWidthDp));
+                            if (_globalIconHNud != null) _globalIconHNud.Value = Math.Max(16, Math.Min(72, _config.IconHeightDp));
+                            if (_fontPresetCombo != null) _fontPresetCombo.SelectedIndex = FontPresetToIndex(_config.FontPreset);
+                            if (_fontScaleNud != null) _fontScaleNud.Value = Math.Max(75, Math.Min(145, _config.FontSizeScalePct));
+                            _dnsHostBox.Text = _config.PrivateDnsHost;
+                            _dnsEnableChk.Checked = _config.PrivateDnsEnabled;
+                            _wakeWordsBox.Text = _config.WakeWords;
+                            if (!string.IsNullOrEmpty(_config.GeminiApiKey)) _geminiTokenBox.Text = _config.GeminiApiKey;
+                            SelectOrAddGeminiModel(_config.GeminiModel);
+                            ApplyDesignThemeColors();
+                            ApplySyncSourceEngineState();
+                            RefreshWorkspaceCombo(0);
+                        }
+                        finally { _updatingGlobalUi = false; }
                     }));
                 }
             }
@@ -1200,8 +1347,60 @@ namespace AmbientSyncPC
             var w = _config.Workspaces[idx];
             _wsTitleBox.Text = w.Title;
             _wsIconBox.Text = w.Icon;
+            if (_wsIconWNud != null) _wsIconWNud.Value = Math.Max(0, Math.Min(72, w.IconWidthDp));
+            if (_wsIconHNud != null) _wsIconHNud.Value = Math.Max(0, Math.Min(72, w.IconHeightDp));
             _wsEnableChk.Checked = w.Enabled;
             _wsCodeBox.Text = (w.Code ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+        }
+
+        private void OnGlobalTypographyOrIconChanged()
+        {
+            if (_updatingGlobalUi) return;
+            if (_globalIconWNud != null) _config.IconWidthDp = (int)_globalIconWNud.Value;
+            if (_globalIconHNud != null) _config.IconHeightDp = (int)_globalIconHNud.Value;
+            if (_fontPresetCombo != null) _config.FontPreset = IndexToFontPreset(_fontPresetCombo.SelectedIndex);
+            if (_fontScaleNud != null) _config.FontSizeScalePct = (int)_fontScaleNud.Value;
+            _config.SaveAndBumpVersion();
+            ShowToast("Настройки отправлены на телефон");
+        }
+
+        private static int IconStyleToIndex(string st)
+        {
+            string u = (st ?? "").ToUpperInvariant();
+            if (u == "NOTHING") return 1;
+            if (u == "IOS") return 2;
+            return 0;
+        }
+
+        private static string IndexToIconStyle(int idx)
+        {
+            if (idx == 1) return "NOTHING";
+            if (idx == 2) return "IOS";
+            return "MD3";
+        }
+
+        private static int FontPresetToIndex(string fp)
+        {
+            string u = (fp ?? "").ToUpperInvariant();
+            if (u == "ROUNDED") return 1;
+            if (u == "MONO") return 2;
+            if (u == "SERIF") return 3;
+            if (u == "CONDENSED") return 4;
+            if (u == "CUSTOM") return 5;
+            return 0;
+        }
+
+        private static string IndexToFontPreset(int idx)
+        {
+            switch (idx)
+            {
+                case 1: return "ROUNDED";
+                case 2: return "MONO";
+                case 3: return "SERIF";
+                case 4: return "CONDENSED";
+                case 5: return "CUSTOM";
+                default: return "DEFAULT";
+            }
         }
 
         private void SaveAndPushCurrentWorkspace()
@@ -1210,7 +1409,9 @@ namespace AmbientSyncPC
             if (idx < 0 || idx >= _config.Workspaces.Count) return;
             var w = _config.Workspaces[idx];
             w.Title = string.IsNullOrWhiteSpace(_wsTitleBox.Text) ? "Свой стол" : _wsTitleBox.Text.Trim();
-            w.Icon = string.IsNullOrWhiteSpace(_wsIconBox.Text) ? "✨" : _wsIconBox.Text.Trim();
+            w.Icon = string.IsNullOrWhiteSpace(_wsIconBox.Text) ? "code" : _wsIconBox.Text.Trim();
+            if (_wsIconWNud != null) w.IconWidthDp = (int)_wsIconWNud.Value;
+            if (_wsIconHNud != null) w.IconHeightDp = (int)_wsIconHNud.Value;
             w.Enabled = _wsEnableChk.Checked;
             w.Code = _wsCodeBox.Text;
             _config.SaveAndBumpVersion();
@@ -1632,7 +1833,7 @@ namespace AmbientSyncPC
                 }
             }
 
-            string[] names = { "◉ Обзор и Музыка", "✨ Gemini, DNS, App", "🧩 Столы (Код)", "⚙ ADB / OpenRGB" };
+            string[] names = { "Обзор и Музыка", "Gemini, DNS, App", "Столы (Код)", "ADB / OpenRGB" };
             using (var font = new Font("Segoe UI Semibold", 8.9f))
             {
                 for (int i = 0; i < 4; i++)
@@ -2165,7 +2366,7 @@ namespace AmbientSyncPC
                     form._bassVal = 78;
                     form._midVal = 62;
                     form._highVal = 45;
-                    form.QueueColor(Color.FromArgb(0, 229, 255), "Музыка ПК / USB ADB (v2.1.8.5)", true);
+                    form.QueueColor(Color.FromArgb(0, 229, 255), "Музыка ПК / USB ADB (v2.2.0)", true);
                     var t = new System.Windows.Forms.Timer { Interval = 800 };
                     t.Tick += (s2, e2) =>
                     {

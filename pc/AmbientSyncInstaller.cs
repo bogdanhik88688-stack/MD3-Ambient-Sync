@@ -92,7 +92,7 @@ namespace AmbientSyncInstaller
         {
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
-            Text = "Установщик MD3 Ambient Sync v2.1.8.5 — Зимне-весёлое обновление";
+            Text = "Установщик MD3 Ambient Sync v2.2.0 — Мега-апдейт";
             Size = new Size(640, 540);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -259,16 +259,16 @@ namespace AmbientSyncInstaller
             NativeMethods.ApplyRoundRegion(statusBox, 18);
             p.Controls.Add(statusBox);
 
-            string monInfo = "🖥  Мониторов Windows: " + Screen.AllScreens.Length;
+            string monInfo = "Мониторов Windows: " + Screen.AllScreens.Length;
             string adbInfo = string.IsNullOrEmpty(_existingAdbPath)
-                ? "🔌  ADB (Platform-Tools): не найден — можно установить автоматически"
-                : "🔌  ADB найден: " + _existingAdbPath;
+                ? "ADB (Platform-Tools): не найден — можно установить автоматически"
+                : "ADB найден: " + _existingAdbPath;
             string phoneInfo = string.IsNullOrEmpty(_connectedPhoneSerial)
-                ? "📱  Телефон по USB: не обнаружен (можно подключить позже)"
-                : "📱  Телефон по USB: подключён (" + _connectedPhoneSerial + ")";
+                ? "Телефон по USB: не обнаружен (можно подключить позже)"
+                : "Телефон по USB: подключён (" + _connectedPhoneSerial + ")";
             string apkInfo = string.IsNullOrEmpty(_foundApkPath)
-                ? "📦  APK рядом: будет скачан/подключён при наличии или вручную"
-                : "📦  APK найден: MD3AmbientSync.apk (v2.1.8.5 ❄)";
+                ? "APK рядом: будет скачан/подключён при наличии или вручную"
+                : "APK найден: MD3AmbientSync.apk (v2.2.0)";
 
             _scanSummaryLbl = new Label
             {
@@ -296,7 +296,7 @@ namespace AmbientSyncInstaller
                 22, 54, string.IsNullOrEmpty(_existingAdbPath));
             _chkAddAdbPath = MakeCheck("Добавить папку ADB в системный PATH пользователя",
                 42, 86, string.IsNullOrEmpty(_existingAdbPath));
-            _chkInstallPc = MakeCheck("Установить AmbientSyncPC.exe v2.1.8.5 в %LocalAppData%\\MD3AmbientSync",
+            _chkInstallPc = MakeCheck("Установить AmbientSyncPC.exe v2.2.0 в %LocalAppData%\\MD3AmbientSync",
                 22, 120, !string.IsNullOrEmpty(_foundPcExePath));
             _chkFirewall = MakeCheck("Разрешить порты TCP 18493 / UDP 18494 в Брандмауэре Windows",
                 22, 154, true);
@@ -364,7 +364,7 @@ namespace AmbientSyncInstaller
         {
             p.Controls.Add(new Label
             {
-                Text = "✅ Установка завершена по красоте!",
+                Text = "Установка завершена по красоте!",
                 Font = new Font("Segoe UI Semibold", 16f),
                 ForeColor = Color.FromArgb(168, 235, 190),
                 Location = new Point(22, 22),
@@ -381,7 +381,7 @@ namespace AmbientSyncInstaller
             };
             p.Controls.Add(_doneSummaryLbl);
 
-            var launchBtn = MakeBtn("▶ Запустить MD3 Ambient Sync", 22, 252, 270, 44,
+            var launchBtn = MakeBtn("Запустить MD3 Ambient Sync", 22, 252, 270, 44,
                 Color.FromArgb(51, 90, 66), Color.White);
             launchBtn.Click += (s, e) => LaunchInstalledApp();
             p.Controls.Add(launchBtn);
@@ -489,7 +489,7 @@ namespace AmbientSyncInstaller
                         ZipFile.ExtractToDirectory(zipPath, _installDir);
                         try { File.Delete(zipPath); } catch { }
                         adbExe = Path.Combine(destTools, "adb.exe");
-                        summaryLines.Add("✓ ADB (Platform-Tools) установлен: " + adbExe);
+                        summaryLines.Add("[OK] ADB (Platform-Tools) установлен: " + adbExe);
                         LogAsync("ADB успешно установлен.");
 
                         if (_chkAddAdbPath.Checked && Directory.Exists(destTools))
@@ -504,7 +504,7 @@ namespace AmbientSyncInstaller
                     }
                     else if (!string.IsNullOrEmpty(adbExe))
                     {
-                        summaryLines.Add("✓ Используется существующий ADB: " + adbExe);
+                        summaryLines.Add("[OK] Используется существующий ADB: " + adbExe);
                     }
 
                     // 2. Copy AmbientSyncPC.exe
@@ -513,7 +513,7 @@ namespace AmbientSyncInstaller
                     if (_chkInstallPc.Checked && !string.IsNullOrEmpty(_foundPcExePath) && File.Exists(_foundPcExePath))
                     {
                         File.Copy(_foundPcExePath, targetPcExe, true);
-                        summaryLines.Add("✓ AmbientSyncPC.exe установлен в " + _installDir);
+                        summaryLines.Add("[OK] AmbientSyncPC.exe установлен в " + _installDir);
                         LogAsync("Скопирован " + targetPcExe);
                     }
                     else if (File.Exists(_foundPcExePath))
@@ -530,7 +530,7 @@ namespace AmbientSyncInstaller
                         RunSilent("netsh",
                             "advfirewall firewall add rule name=\"MD3 Ambient Sync UDP\" dir=in action=allow protocol=UDP localport=18494");
                         LogAsync("Netsh firewall: " + (string.IsNullOrWhiteSpace(fwOut) ? "запрос выполнен" : fwOut.Trim()));
-                        summaryLines.Add("✓ Порты 18493 / 18494 настроены для Wi-Fi режима");
+                        summaryLines.Add("[OK] Порты 18493 / 18494 настроены для Wi-Fi режима");
                     }
 
                     // 4. Phone APK + ADB reverse
@@ -544,11 +544,11 @@ namespace AmbientSyncInstaller
                             string res = RunSilent(adbExe, "install --no-streaming -r -g \"" + _foundApkPath + "\"");
                             LogAsync("ADB install: " + res.Trim());
                             RunSilent(adbExe, "shell am start -n com.md3.ambientsync/.MainActivity");
-                            summaryLines.Add("✓ APK установлен на телефон и настроен ADB reverse");
+                            summaryLines.Add("[OK] APK установлен на телефон и настроен ADB reverse");
                         }
                         else
                         {
-                            summaryLines.Add("✓ ADB reverse настроен (локальный APK не найден)");
+                            summaryLines.Add("[OK] ADB reverse настроен (локальный APK не найден)");
                         }
                     }
 
@@ -557,7 +557,7 @@ namespace AmbientSyncInstaller
                     {
                         SetStepProgress("Создание ярлыка на Рабочем столе...", 0.94f);
                         CreateShortcut(targetPcExe);
-                        summaryLines.Add("✓ Создан ярлык на Рабочем столе");
+                        summaryLines.Add("[OK] Создан ярлык на Рабочем столе");
                     }
 
                     if (_chkAutostart.Checked && File.Exists(targetPcExe))
@@ -566,7 +566,7 @@ namespace AmbientSyncInstaller
                         {
                             if (key != null) key.SetValue("MD3AmbientSync", "\"" + targetPcExe + "\"");
                         }
-                        summaryLines.Add("✓ Добавлен в автозапуск Windows");
+                        summaryLines.Add("[OK] Добавлен в автозапуск Windows");
                     }
 
                     SetStepProgress("Готово!", 1.0f);
@@ -676,8 +676,8 @@ namespace AmbientSyncInstaller
             using (var fStep = new Font("Segoe UI", 9.5f))
             using (var subBr = new SolidBrush(Color.FromArgb(208, 188, 255)))
             {
-                string[] titles = { "1. Проверка системы", "2. Выбор компонентов", "3. Установка v2.1.8.5", "4. Всё готово" };
-                g.DrawString("MD3 Ambient Sync — Мастер v2.1.8.5 ❄", fTitle, Brushes.White, 18, 12);
+                string[] titles = { "1. Проверка системы", "2. Выбор компонентов", "3. Установка v2.2.0", "4. Всё готово" };
+                g.DrawString("MD3 Ambient Sync — Мастер v2.2.0", fTitle, Brushes.White, 18, 12);
                 g.DrawString(titles[_step], fStep, subBr, 18, 42);
             }
 

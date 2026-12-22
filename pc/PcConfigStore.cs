@@ -9,9 +9,11 @@ namespace AmbientSyncPC
     {
         public string Id = "";
         public string Title = "";
-        public string Icon = "✨";
+        public string Icon = "code";
         public string Language = "html_js";
         public string Code = "";
+        public int IconWidthDp = 0;
+        public int IconHeightDp = 0;
         public bool Enabled = true;
     }
 
@@ -159,8 +161,8 @@ namespace AmbientSyncPC
 
     public sealed class PcConfigStore
     {
-        public const string APP_VERSION = "2.1.8.5";
-        public const string UPDATE_TAG = "2.1.8.5-зимне-весёлое-обновление";
+        public const string APP_VERSION = "2.2.0";
+        public const string UPDATE_TAG = "2.2.0-мега-апдейт";
 
         private readonly string _configDir;
         private readonly string _configPath;
@@ -171,6 +173,11 @@ namespace AmbientSyncPC
         public string SyncSourceMode = "CAMERA";    // CAMERA, PC_MUSIC, OPENRGB_BLE
         public string MusicPalette = "WINTER_AURORA"; // WINTER_AURORA, NEON_CLUB, WARM_LOFI, CYBER_ICE
         public int MusicSensitivity = 3;
+        public string IconStyle = "MD3";            // MD3, NOTHING, IOS
+        public int IconWidthDp = 28;                // 16..56
+        public int IconHeightDp = 28;               // 16..56
+        public string FontPreset = "DEFAULT";       // DEFAULT, ROUNDED, MONO, SERIF, CONDENSED, CUSTOM
+        public int FontSizeScalePct = 100;          // 75..145
         public string GeminiApiKey = "";
         public string GeminiModel = "gemini-2.5-flash";
         public string WakeWords = "гемини, джемини, гугл, окей гугл, эй гугл, ассистент, нолли";
@@ -208,6 +215,11 @@ namespace AmbientSyncPC
                         SyncSourceMode = JsonMini.ReadJsonString(raw, "syncSourceMode", SyncSourceMode);
                         MusicPalette = JsonMini.ReadJsonString(raw, "musicPalette", MusicPalette);
                         MusicSensitivity = Math.Max(1, Math.Min(5, JsonMini.ReadJsonInt(raw, "musicSensitivity", 3)));
+                        IconStyle = NormalizeIconStyle(JsonMini.ReadJsonString(raw, "iconStyle", IconStyle));
+                        IconWidthDp = Math.Max(16, Math.Min(72, JsonMini.ReadJsonInt(raw, "iconWidthDp", IconWidthDp)));
+                        IconHeightDp = Math.Max(16, Math.Min(72, JsonMini.ReadJsonInt(raw, "iconHeightDp", IconHeightDp)));
+                        FontPreset = NormalizeFontPreset(JsonMini.ReadJsonString(raw, "fontPreset", FontPreset));
+                        FontSizeScalePct = Math.Max(75, Math.Min(145, JsonMini.ReadJsonInt(raw, "fontSizeScalePct", FontSizeScalePct)));
                         GeminiApiKey = JsonMini.ReadJsonString(raw, "geminiApiKey", "");
                         GeminiModel = NormalizeGeminiModel(JsonMini.ReadJsonString(raw, "geminiModel", GeminiModel));
                         WakeWords = JsonMini.ReadJsonString(raw, "wakeWords", WakeWords);
@@ -232,9 +244,11 @@ namespace AmbientSyncPC
                         {
                             string id = JsonMini.ReadJsonString(b, "id", "");
                             string title = JsonMini.ReadJsonString(b, "title", "Виджет");
-                            string icon = JsonMini.ReadJsonString(b, "icon", "❄");
+                            string icon = JsonMini.ReadJsonString(b, "icon", "snow");
                             string lang = JsonMini.ReadJsonString(b, "language", "html_js");
                             string code = JsonMini.ReadJsonString(b, "code", "");
+                            int iw = Math.Max(0, Math.Min(72, JsonMini.ReadJsonInt(b, "iconWidthDp", 0)));
+                            int ih = Math.Max(0, Math.Min(72, JsonMini.ReadJsonInt(b, "iconHeightDp", 0)));
                             bool enabled = JsonMini.ReadJsonBool(b, "enabled", true);
                             if (!string.IsNullOrEmpty(id))
                             {
@@ -245,6 +259,8 @@ namespace AmbientSyncPC
                                     Icon = icon,
                                     Language = lang,
                                     Code = code,
+                                    IconWidthDp = iw,
+                                    IconHeightDp = ih,
                                     Enabled = enabled
                                 });
                             }
@@ -271,6 +287,22 @@ namespace AmbientSyncPC
             }
         }
 
+        public static string NormalizeIconStyle(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "MD3";
+            string s = raw.Trim().ToUpperInvariant();
+            if (s == "NOTHING" || s == "IOS") return s;
+            return "MD3";
+        }
+
+        public static string NormalizeFontPreset(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "DEFAULT";
+            string s = raw.Trim().ToUpperInvariant();
+            if (s == "ROUNDED" || s == "MONO" || s == "SERIF" || s == "CONDENSED" || s == "CUSTOM") return s;
+            return "DEFAULT";
+        }
+
         public static string NormalizeGeminiModel(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return "gemini-2.5-flash";
@@ -294,6 +326,11 @@ namespace AmbientSyncPC
             sb.AppendFormat("  \"syncSourceMode\": \"{0}\",\n", JsonMini.Escape(SyncSourceMode));
             sb.AppendFormat("  \"musicPalette\": \"{0}\",\n", JsonMini.Escape(MusicPalette));
             sb.AppendFormat("  \"musicSensitivity\": {0},\n", MusicSensitivity);
+            sb.AppendFormat("  \"iconStyle\": \"{0}\",\n", JsonMini.Escape(NormalizeIconStyle(IconStyle)));
+            sb.AppendFormat("  \"iconWidthDp\": {0},\n", Math.Max(16, Math.Min(72, IconWidthDp)));
+            sb.AppendFormat("  \"iconHeightDp\": {0},\n", Math.Max(16, Math.Min(72, IconHeightDp)));
+            sb.AppendFormat("  \"fontPreset\": \"{0}\",\n", JsonMini.Escape(NormalizeFontPreset(FontPreset)));
+            sb.AppendFormat("  \"fontSizeScalePct\": {0},\n", Math.Max(75, Math.Min(145, FontSizeScalePct)));
             sb.AppendFormat("  \"geminiApiKey\": \"{0}\",\n", JsonMini.Escape(GeminiApiKey));
             sb.AppendFormat("  \"geminiModel\": \"{0}\",\n", JsonMini.Escape(NormalizeGeminiModel(GeminiModel)));
             sb.AppendFormat("  \"wakeWords\": \"{0}\",\n", JsonMini.Escape(WakeWords));
@@ -319,6 +356,8 @@ namespace AmbientSyncPC
                 sb.AppendFormat("\"title\":\"{0}\",", JsonMini.Escape(w.Title));
                 sb.AppendFormat("\"icon\":\"{0}\",", JsonMini.Escape(w.Icon));
                 sb.AppendFormat("\"language\":\"{0}\",", JsonMini.Escape(w.Language));
+                sb.AppendFormat("\"iconWidthDp\":{0},", Math.Max(0, Math.Min(72, w.IconWidthDp)));
+                sb.AppendFormat("\"iconHeightDp\":{0},", Math.Max(0, Math.Min(72, w.IconHeightDp)));
                 sb.AppendFormat("\"enabled\":{0},", w.Enabled ? "true" : "false");
                 sb.AppendFormat("\"code\":\"{0}\"", JsonMini.Escape(w.Code));
                 sb.Append("}");
@@ -400,7 +439,7 @@ namespace AmbientSyncPC
                     {
                         Id = "ws_music_" + (DateTime.UtcNow.Ticks % 100000),
                         Title = "Музыка и Эквалайзер",
-                        Icon = "🎵",
+                        Icon = "music",
                         Language = "html_js",
                         Enabled = true,
                         Code =
@@ -420,8 +459,8 @@ namespace AmbientSyncPC
     <div class='title' id='trk'>Ожидание музыки с ПК...</div>
     <div class='sub' id='app'>Запустите любой плеер на Windows</div>
     <div class='bars' id='bars'></div>
-    <button class='btn' onclick=""AmbientSync.togglePcSpeaker()"">🔊 Музыка ПК на телефон</button>
-    <button class='btn' style='margin-left:8px;background:#D0BCFF' onclick=""AmbientSync.wakeAssistant()"">🎙 Спросить Gemini</button>
+    <button class='btn' onclick=""AmbientSync.togglePcSpeaker()"">Музыка ПК на телефон</button>
+    <button class='btn' style='margin-left:8px;background:#D0BCFF' onclick=""AmbientSync.wakeAssistant()"">Спросить Gemini</button>
   </div>
   <script>
     const barsEl = document.getElementById('bars');
@@ -447,7 +486,7 @@ namespace AmbientSyncPC
                     {
                         Id = "ws_nollie_" + (DateTime.UtcNow.Ticks % 100000),
                         Title = "Пульт Nollie / OpenRGB",
-                        Icon = "🌈",
+                        Icon = "rgb",
                         Language = "html_js",
                         Enabled = true,
                         Code =
@@ -484,7 +523,7 @@ namespace AmbientSyncPC
                     {
                         Id = "ws_gemini_" + (DateTime.UtcNow.Ticks % 100000),
                         Title = "Терминал Gemini AI",
-                        Icon = "✨",
+                        Icon = "voice",
                         Language = "html_js",
                         Enabled = true,
                         Code =
@@ -500,7 +539,7 @@ namespace AmbientSyncPC
 </style></head>
 <body>
   <div class='card'>
-    <div style='font-weight:800;font-size:17px'>✨ Быстрый запрос к Gemini AI</div>
+    <div style='font-weight:800;font-size:17px'>Быстрый запрос к Gemini AI</div>
     <div class='row'>
       <input id='q' placeholder='Спроси что-нибудь или скажи «Окей Гугл»...' />
       <button onclick=""sendQ()"">Спросить</button>
@@ -527,7 +566,7 @@ namespace AmbientSyncPC
                     {
                         Id = "ws_winter_aurora",
                         Title = "Зимний экран + Снег",
-                        Icon = "❄",
+                        Icon = "snow",
                         Language = "html_js",
                         Enabled = true,
                         Code =
@@ -547,8 +586,8 @@ namespace AmbientSyncPC
   <canvas id='snow'></canvas>
   <div class='box'>
     <div class='clk' id='clk'>--:--</div>
-    <div class='meta' id='wth'>Зимне-весёлое обновление v2.1.8.5</div>
-    <div class='pill' id='mus'>🎵 Жду музыку с ПК...</div>
+    <div class='meta' id='wth'>Мега-апдейт v2.2.0</div>
+    <div class='pill' id='mus'>Жду музыку с ПК...</div>
   </div>
   <script>
     const c = document.getElementById('snow'), ctx = c.getContext('2d');
@@ -569,7 +608,7 @@ namespace AmbientSyncPC
     window.onAmbientSyncData = function(s) {
       document.getElementById('clk').textContent = s.time;
       document.getElementById('wth').textContent = s.weather + ' • ' + s.date;
-      document.getElementById('mus').textContent = s.musicTitle ? ('🎵 ' + s.musicTitle + ' (' + s.musicApp + ')') : '❄ Счастливой зимы! • Скажите «Окей Гугл»';
+      document.getElementById('mus').textContent = s.musicTitle ? (s.musicTitle + ' (' + s.musicApp + ')') : 'Готово к работе! Скажите «Окей Гугл»';
     };
   </script>
 </body></html>"

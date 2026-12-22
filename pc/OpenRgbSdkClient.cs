@@ -111,7 +111,7 @@ namespace AmbientSyncPC
                         _protocolVersion = 0;
                     }
 
-                    byte[] nameBytes = Encoding.UTF8.GetBytes("MD3 Ambient Sync v2.1.8.5\0");
+                    byte[] nameBytes = Encoding.UTF8.GetBytes("MD3 Ambient Sync v2.2.0\0");
                     SendPacketLocked(0, PKT_SET_CLIENT_NAME, nameBytes);
 
                     RefreshControllersLocked();

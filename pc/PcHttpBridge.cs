@@ -249,12 +249,22 @@ namespace AmbientSyncPC
                             var cfg = _host.Config;
                             string dStyle = JsonMini.ReadJsonString(bodyPart, "designStyle", "");
                             string sMode = JsonMini.ReadJsonString(bodyPart, "syncSourceMode", "");
+                            string iStyle = JsonMini.ReadJsonString(bodyPart, "iconStyle", "");
+                            string fPreset = JsonMini.ReadJsonString(bodyPart, "fontPreset", "");
+                            int iW = JsonMini.ReadJsonInt(bodyPart, "iconWidthDp", 0);
+                            int iH = JsonMini.ReadJsonInt(bodyPart, "iconHeightDp", 0);
+                            int fScale = JsonMini.ReadJsonInt(bodyPart, "fontSizeScalePct", 0);
                             string dnsHost = JsonMini.ReadJsonString(bodyPart, "privateDnsHost", "");
                             string wakeW = JsonMini.ReadJsonString(bodyPart, "wakeWords", "");
                             string gKey = JsonMini.ReadJsonString(bodyPart, "geminiApiKey", "");
                             string gModel = JsonMini.ReadJsonString(bodyPart, "geminiModel", "");
                             if (!string.IsNullOrEmpty(dStyle)) cfg.DesignStyle = dStyle;
                             if (!string.IsNullOrEmpty(sMode)) cfg.SyncSourceMode = sMode;
+                            if (!string.IsNullOrEmpty(iStyle)) cfg.IconStyle = PcConfigStore.NormalizeIconStyle(iStyle);
+                            if (iW >= 16) cfg.IconWidthDp = Math.Max(16, Math.Min(72, iW));
+                            if (iH >= 16) cfg.IconHeightDp = Math.Max(16, Math.Min(72, iH));
+                            if (!string.IsNullOrEmpty(fPreset)) cfg.FontPreset = PcConfigStore.NormalizeFontPreset(fPreset);
+                            if (fScale >= 75) cfg.FontSizeScalePct = Math.Max(75, Math.Min(145, fScale));
                             if (!string.IsNullOrEmpty(dnsHost)) cfg.PrivateDnsHost = dnsHost;
                             if (!string.IsNullOrEmpty(wakeW)) cfg.WakeWords = wakeW;
                             if (!string.IsNullOrEmpty(gKey)) cfg.GeminiApiKey = gKey;
@@ -299,7 +309,7 @@ namespace AmbientSyncPC
                         }
                         else
                         {
-                            responseJson = "{\"ok\":true,\"service\":\"md3-ambient-sync\",\"version\":\"2.1.8.5\"}";
+                            responseJson = "{\"ok\":true,\"service\":\"md3-ambient-sync\",\"version\":\"2.2.0\"}";
                         }
 
                         byte[] bodyBytes = Encoding.UTF8.GetBytes(responseJson);
@@ -360,6 +370,11 @@ namespace AmbientSyncPC
             sb.AppendFormat("\"ok\":true,\"version\":\"{0}\",\"configVersion\":{1},", PcConfigStore.APP_VERSION, cfg.ConfigVersion);
             sb.AppendFormat("\"designStyle\":\"{0}\",", JsonMini.Escape(cfg.DesignStyle));
             sb.AppendFormat("\"syncSourceMode\":\"{0}\",", JsonMini.Escape(cfg.SyncSourceMode));
+            sb.AppendFormat("\"iconStyle\":\"{0}\",", JsonMini.Escape(PcConfigStore.NormalizeIconStyle(cfg.IconStyle)));
+            sb.AppendFormat("\"iconWidthDp\":{0},", Math.Max(16, Math.Min(72, cfg.IconWidthDp)));
+            sb.AppendFormat("\"iconHeightDp\":{0},", Math.Max(16, Math.Min(72, cfg.IconHeightDp)));
+            sb.AppendFormat("\"fontPreset\":\"{0}\",", JsonMini.Escape(PcConfigStore.NormalizeFontPreset(cfg.FontPreset)));
+            sb.AppendFormat("\"fontSizeScalePct\":{0},", Math.Max(75, Math.Min(145, cfg.FontSizeScalePct)));
             sb.AppendFormat("\"geminiApiKey\":\"{0}\",", JsonMini.Escape(cfg.GeminiApiKey));
             sb.AppendFormat("\"geminiModel\":\"{0}\",", JsonMini.Escape(PcConfigStore.NormalizeGeminiModel(cfg.GeminiModel)));
             sb.AppendFormat("\"wakeWords\":\"{0}\",", JsonMini.Escape(cfg.WakeWords));
