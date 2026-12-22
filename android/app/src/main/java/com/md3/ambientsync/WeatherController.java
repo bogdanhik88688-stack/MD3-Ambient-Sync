@@ -406,14 +406,25 @@ public final class WeatherController {
     }
 
     public static String iconForWmoCode(int code, boolean isDay) {
-        if (code < 0) return "🌐";
-        if (code == 0) return isDay ? "☀" : "🌙";
-        if (code <= 2) return isDay ? "⛅" : "☁";
-        if (code == 3) return "☁";
-        if (code == 45 || code == 48) return "🌫";
-        if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return "🌧";
-        if ((code >= 71 && code <= 77) || code == 85 || code == 86) return "❄";
-        if (code >= 95) return "⛈";
-        return "🌤";
+        if (code < 0) return Md3IconDrawer.KEY_DNS;
+        if (code == 0) return isDay ? Md3IconDrawer.KEY_BRIGHTNESS : Md3IconDrawer.KEY_NIGHT;
+        if (code <= 3) return Md3IconDrawer.KEY_WEATHER;
+        if (code == 45 || code == 48) return Md3IconDrawer.KEY_WEATHER;
+        if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return Md3IconDrawer.KEY_WEATHER;
+        if ((code >= 71 && code <= 77) || code == 85 || code == 86) return Md3IconDrawer.KEY_SNOW;
+        if (code >= 95) return Md3IconDrawer.KEY_SYSTEM;
+        return Md3IconDrawer.KEY_WEATHER;
+    }
+
+    public static String shortBadgeForWmoCode(int code, boolean isDay) {
+        if (code < 0) return "--";
+        if (code == 0) return isDay ? "ЯСН" : "НЧ";
+        if (code <= 2) return "ОБЛ";
+        if (code == 3) return "ПСМ";
+        if (code == 45 || code == 48) return "ТМН";
+        if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return "ДЖД";
+        if ((code >= 71 && code <= 77) || code == 85 || code == 86) return "СНГ";
+        if (code >= 95) return "ГРЗ";
+        return "ПОГ";
     }
 }

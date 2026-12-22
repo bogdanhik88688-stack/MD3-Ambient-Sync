@@ -71,12 +71,16 @@ public final class ExpressiveViews {
 
         public static Drawable buildSurfaceDrawable(
                 int fillColor, int strokeColor, int primaryAccent,
-                float radiusPx, float strokePx, boolean liquidGlass, boolean amoled, int glassPct) {
+                float radiusPx, float strokePx, boolean liquidGlass, boolean amoled, int glassPct, boolean noBorders) {
             if (!liquidGlass || amoled) {
                 GradientDrawable gd = new GradientDrawable();
                 gd.setColor(fillColor);
                 gd.setCornerRadius(radiusPx);
-                gd.setStroke(Math.max(1, Math.round(strokePx)), strokeColor);
+                if (noBorders || strokePx <= 0f) {
+                    gd.setStroke(0, Color.TRANSPARENT);
+                } else {
+                    gd.setStroke(Math.max(1, Math.round(strokePx)), strokeColor);
+                }
                 return gd;
             }
             float intensity = Math.max(0.3f, Math.min(1f, glassPct / 100f));
@@ -95,8 +99,12 @@ public final class ExpressiveViews {
                     GradientDrawable.Orientation.TL_BR,
                     new int[]{topColor, midColor, botColor});
             glassBody.setCornerRadius(radiusPx);
-            int rimStroke = Color.argb(Math.round(145 * intensity), 210, 245, 255);
-            glassBody.setStroke(Math.max(1, Math.round(strokePx * 1.25f)), rimStroke);
+            if (noBorders || strokePx <= 0f) {
+                glassBody.setStroke(0, Color.TRANSPARENT);
+            } else {
+                int rimStroke = Color.argb(Math.round(145 * intensity), 210, 245, 255);
+                glassBody.setStroke(Math.max(1, Math.round(strokePx * 1.25f)), rimStroke);
+            }
 
             GradientDrawable innerSpec = new GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,
@@ -104,7 +112,7 @@ public final class ExpressiveViews {
             innerSpec.setCornerRadius(Math.max(2f, radiusPx - strokePx));
 
             LayerDrawable layers = new LayerDrawable(new Drawable[]{glassBody, innerSpec});
-            int inset = Math.max(1, Math.round(strokePx));
+            int inset = noBorders ? 0 : Math.max(1, Math.round(strokePx));
             layers.setLayerInset(1, inset, inset, inset, inset);
             return layers;
         }
@@ -120,6 +128,8 @@ public final class ExpressiveViews {
         private float phase = 0f;
         private float energy = 0.1f;
         private boolean active = false;
+        private boolean animationsDisabled = false;
+        private WorkspaceConfig.OrbAnimStyle orbStyle = WorkspaceConfig.OrbAnimStyle.WAVE_SPECTRUM;
         private int accentColor = 0xFF7CEEFF;
         private ValueAnimator pulseAnim;
 
@@ -135,9 +145,24 @@ public final class ExpressiveViews {
             invalidate();
         }
 
+        public void configureMotion(WorkspaceConfig.OrbAnimStyle style, boolean disableAnimations) {
+            this.orbStyle = style == null ? WorkspaceConfig.OrbAnimStyle.WAVE_SPECTRUM : style;
+            this.animationsDisabled = disableAnimations;
+            if (disableAnimations && pulseAnim != null) {
+                pulseAnim.cancel();
+                pulseAnim = null;
+            }
+            invalidate();
+        }
+
         public void setActiveState(boolean isActive, float level01) {
             this.active = isActive;
             this.energy = Math.max(0.08f, Math.min(1f, level01));
+            if (animationsDisabled) {
+                if (pulseAnim != null) { pulseAnim.cancel(); pulseAnim = null; }
+                invalidate();
+                return;
+            }
             if (isActive && pulseAnim == null) {
                 pulseAnim = ValueAnimator.ofFloat(0f, (float) (Math.PI * 2.0));
                 pulseAnim.setDuration(1400L);
@@ -197,30 +222,57 @@ public final class ExpressiveViews {
             canvas.drawCircle(cx, cy, orbR, orbPaint);
             canvas.drawCircle(cx, cy, orbR, rimPaint);
 
-            // Animated mini voice spectrum bars across center
-            int bars = 7;
-            float totalW = orbR * 1.15f;
-            float barW = totalW / (bars * 1.7f);
-            float stepX = totalW / bars;
-            float startX = cx - totalW * 0.5f + barW * 0.35f;
-            barPaint.setColor(active ? 0xFFFFFFFF : 0xCCFFFFFF);
-            for (int i = 0; i < bars; i++) {
-                float norm = 0.35f + 0.65f * Math.abs((float) Math.sin(phase * 2.2f + i * 0.85f));
-                float bh = active
-                        ? Math.max(barW * 1.6f, orbR * (0.28f + energy * 0.62f) * norm)
-                        : Math.max(barW * 1.5f, orbR * (i % 2 == 0 ? 0.22f : 0.36f));
-                float bx = startX + i * stepX;
-                rect.set(bx, cy - bh * 0.5f, bx + barW, cy + bh * 0.5f);
-                canvas.drawRoundRect(rect, barW * 0.5f, barW * 0.5f, barPaint);
+            // Animated mini voice spectrum / orbit / crystal inside VoiceOrbView
+            if (orbStyle == WorkspaceConfig.OrbAnimStyle.ORBIT_RINGS) {
+                rimPaint.setAlpha(active ? 210 : 120);
+                float r1 = orbR * (0.62f + 0.12f * (float) Math.sin(phase * 2.0f));
+                float r2 = orbR * (0.36f + 0.10f * (float) Math.cos(phase * 2.4f));
+                canvas.drawCircle(cx, cy, r1, rimPaint);
+                canvas.drawCircle(cx, cy, r2, rimPaint);
+            } else if (orbStyle == WorkspaceConfig.OrbAnimStyle.CRYSTAL_CORE) {
+                barPaint.setColor(0xEEFFFFFF);
+                float diamond = orbR * (0.38f + energy * 0.28f);
+                canvas.save();
+                canvas.rotate(active ? (phase * 57.3f) : 45f, cx, cy);
+                rect.set(cx - diamond, cy - diamond, cx + diamond, cy + diamond);
+                canvas.drawRoundRect(rect, diamond * 0.28f, diamond * 0.28f, barPaint);
+                canvas.restore();
+            } else {
+                int bars = 7;
+                float totalW = orbR * 1.15f;
+                float barW = totalW / (bars * 1.7f);
+                float stepX = totalW / bars;
+                float startX = cx - totalW * 0.5f + barW * 0.35f;
+                barPaint.setColor(active ? 0xFFFFFFFF : 0xCCFFFFFF);
+                for (int i = 0; i < bars; i++) {
+                    float norm = 0.35f + 0.65f * Math.abs((float) Math.sin(phase * 2.2f + i * 0.85f));
+                    float bh = active
+                            ? Math.max(barW * 1.6f, orbR * (0.28f + energy * 0.62f) * norm)
+                            : Math.max(barW * 1.5f, orbR * (i % 2 == 0 ? 0.22f : 0.36f));
+                    float bx = startX + i * stepX;
+                    rect.set(bx, cy - bh * 0.5f, bx + barW, cy + bh * 0.5f);
+                    canvas.drawRoundRect(rect, barW * 0.5f, barW * 0.5f, barPaint);
+                }
             }
         }
     }
 
     public static final class AnimatedDigitView extends FrameLayout {
-        private static volatile boolean lowOverheadEffects = false;
+        private static volatile boolean disableAllClockAnimations = false;
+
+        public static void setDisableAllClockAnimations(boolean disable) {
+            disableAllClockAnimations = disable;
+        }
 
         public static void setLowOverheadEffects(boolean lowOverhead) {
-            lowOverheadEffects = lowOverhead;
+            // Kept for backward compat; clock blur is ALWAYS enabled except in Ultra-Economy
+        }
+
+        public void setDigitTypeface(Typeface tf) {
+            if (tf != null) {
+                layerA.setTypeface(tf);
+                layerB.setTypeface(tf);
+            }
         }
 
         private final TextView layerA;
@@ -285,7 +337,7 @@ public final class ExpressiveViews {
 
         public void setDigit(String ch) {
             if (ch == null) return;
-            if (currentChar.isEmpty()) {
+            if (currentChar.isEmpty() || disableAllClockAnimations) {
                 setTextImmediate(ch);
                 return;
             }
@@ -415,9 +467,7 @@ public final class ExpressiveViews {
         }
 
         private void applyBlur(TextView tv, float radiusPx) {
-            if (lowOverheadEffects) {
-                return;
-            }
+            if (disableAllClockAnimations) return;
             if (Build.VERSION.SDK_INT >= 31) {
                 if (radiusPx > 0.6f) {
                     tv.setRenderEffect(RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP));
@@ -425,10 +475,12 @@ public final class ExpressiveViews {
                     tv.setRenderEffect(null);
                 }
             } else {
-                if (radiusPx > 1.0f) {
-                    tv.getPaint().setMaskFilter(new BlurMaskFilter(Math.min(radiusPx * 0.7f, 24f), BlurMaskFilter.Blur.NORMAL));
+                if (radiusPx > 0.8f) {
+                    if (tv.getLayerType() != View.LAYER_TYPE_SOFTWARE) tv.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+                    tv.getPaint().setMaskFilter(new BlurMaskFilter(Math.min(radiusPx * 0.85f, 24f), BlurMaskFilter.Blur.NORMAL));
                 } else {
                     tv.getPaint().setMaskFilter(null);
+                    if (tv.getLayerType() != View.LAYER_TYPE_NONE) tv.setLayerType(View.LAYER_TYPE_NONE, null);
                 }
                 tv.invalidate();
             }
@@ -439,6 +491,7 @@ public final class ExpressiveViews {
                 tv.setRenderEffect(null);
             } else {
                 tv.getPaint().setMaskFilter(null);
+                if (tv.getLayerType() != View.LAYER_TYPE_NONE) tv.setLayerType(View.LAYER_TYPE_NONE, null);
             }
         }
 
@@ -497,6 +550,13 @@ public final class ExpressiveViews {
             colonHm.setTextColor(colonColor);
             colonMs.setTextSize(TypedValue.COMPLEX_UNIT_SP, secSp * 0.88f);
             colonMs.setTextColor(colonColor);
+        }
+
+        public void setClockTypeface(Typeface tf) {
+            if (tf == null) return;
+            for (AnimatedDigitView d : digits) d.setDigitTypeface(tf);
+            colonHm.setTypeface(tf);
+            colonMs.setTypeface(tf);
         }
 
         public void setAnimationStyle(ClockAnimStyle style) {

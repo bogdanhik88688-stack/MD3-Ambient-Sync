@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Outline;
@@ -26,12 +27,14 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.util.Range;
 import android.util.Size;
@@ -72,6 +75,9 @@ import java.util.Locale;
  */
 public final class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 1001;
+    private static final int REQ_PICK_FONT = 2201;
+    private static final int REQ_PICK_MEDIA_IMG_GIF = 2202;
+    private static final int REQ_PICK_MEDIA_VIDEO = 2203;
     private static final String PREFS_NAME = "md3_ambient_prefs";
 
     private SharedPreferences prefs;
@@ -128,8 +134,11 @@ public final class MainActivity extends Activity {
     private TextView statusLineView;
     private TextureView previewTexture;
     private TextView sleepPlaceholderView;
+    private ScanMediaBackdropView scanMediaBackdrop;
     private FrameLayout previewWrap;
     private ExpressiveViews.ReticleOverlayView reticleView;
+    private final List<Md3IconDrawer.AnimatedIconView> liveAnimatedIcons = new ArrayList<>();
+    private final List<Md3IconDrawer.AnimatedIconView> tabIconViews = new ArrayList<>();
 
     // Expandable drawer & CTA
     private TextView btnPcResumed;
@@ -231,6 +240,7 @@ public final class MainActivity extends Activity {
     private static final class WeatherScreenViewRef {
         TextView cityBtn;
         TextView metaBadge;
+        Md3IconDrawer.AnimatedIconView bigVectorIcon;
         TextView bigIcon;
         TextView bigTemp;
         TextView condText;
@@ -263,14 +273,25 @@ public final class MainActivity extends Activity {
         @Override
         public void run() {
             boolean onCodePage = workspacePager != null && pageCodeViewMap.get(workspacePager.getCurrentPage()) != null;
-            if (!exiting && activityResumed && backdropView != null
-                    && workspaceConfig != null && workspaceConfig.winterSnowEnabled
-                    && !isUiAmoled() && !onCodePage) {
-                backdropView.advanceSnowFrame();
-                mainHandler.postDelayed(this, powerMode == SystemPowerManager.PowerMode.NORMAL ? 110L : 220L);
+            if (!exiting && activityResumed && !isUltraEco()) {
+                if (backdropView != null && workspaceConfig != null && workspaceConfig.winterSnowEnabled
+                        && !isUiAmoled() && !onCodePage) {
+                    backdropView.advanceSnowFrame();
+                }
+                if (scanMediaBackdrop != null && scanMediaBackdrop.getVisibility() == View.VISIBLE) {
+                    scanMediaBackdrop.stepAnimationFrame();
+                }
+                for (Md3IconDrawer.AnimatedIconView iv : liveAnimatedIcons) {
+                    if (iv != null && iv.isShown()) iv.stepAnimationPhase();
+                }
+                mainHandler.postDelayed(this, powerMode == SystemPowerManager.PowerMode.NORMAL ? 95L : 185L);
             }
         }
     };
+
+    private boolean isUltraEco() {
+        return powerMode == SystemPowerManager.PowerMode.ULTRA_ECO;
+    }
 
     private final Runnable hideVoiceOverlayRunnable = () -> {
         if (voiceOverlay != null) voiceOverlay.setVisibility(View.GONE);
@@ -287,9 +308,6 @@ public final class MainActivity extends Activity {
         if (powerMode.cameraSleepBetweenScans) {
             burstFrameCount = 0;
             ultraSingleShotPending = true;
-            if (sleepPlaceholderView != null && !powerMode.previewVisible) {
-                sleepPlaceholderView.setText("СКАН...");
-            }
             startCameraPipeline();
         }
     };
@@ -335,7 +353,7 @@ public final class MainActivity extends Activity {
         pcSyncClient.setStatusListener((connected, label) -> mainHandler.post(() -> {
             pcConnectedFlag = connected;
             if (pcStatusBadge != null) {
-                pcStatusBadge.setText((connected ? "● " : "○ ") + label);
+                pcStatusBadge.setText((connected ? "[ON] " : "[OFF] ") + label);
                 styleStatusBadge(pcStatusBadge, connected);
             }
             if (connected && !pushedAppsInventory) {
@@ -352,7 +370,7 @@ public final class MainActivity extends Activity {
                     || workspaceConfig.syncSourceMode != WorkspaceConfig.SyncSourceMode.CAMERA);
             for (MusicVoicePageRef r : musicPageRefs) {
                 if (r.btnSpeaker != null) {
-                    r.btnSpeaker.setText(streaming ? "⏹ Стоп звук ПК" : "🔊 Звук ПК на телефон");
+                    r.btnSpeaker.setText(streaming ? "Стоп звук ПК" : "Звук ПК на телефон");
                 }
             }
         }));
@@ -363,7 +381,7 @@ public final class MainActivity extends Activity {
         bleStripController.setStatusListener((connected, label) -> mainHandler.post(() -> {
             bleConnectedFlag = connected;
             if (bleStatusBadge != null) {
-                bleStatusBadge.setText((connected ? "● " : "○ ") + label);
+                bleStatusBadge.setText((connected ? "[ON] " : "[OFF] ") + label);
                 styleStatusBadge(bleStatusBadge, connected);
             }
         }));
@@ -461,7 +479,7 @@ public final class MainActivity extends Activity {
                 String m = voiceAssistant != null ? voiceAssistant.getGeminiModel() : GeminiVoiceClient.DEFAULT_MODEL_ID;
                 updateVoiceUiState(VoiceAssistantController.State.WAKING, 0.85f,
                         "Окей Гугл, что сейчас играет на компе?",
-                        "🎙 Ассистент Gemini (" + m + ") готов к голосу!");
+                        "Ассистент Gemini (" + m + ") готов к голосу!");
             }, 300L);
         }
         long alarmId = intent.getLongExtra("trigger_alarm_id", -1L);
@@ -505,9 +523,9 @@ public final class MainActivity extends Activity {
         if (voiceAssistant != null) {
             voiceAssistant.restoreSavedListeningPreference();
         }
-        if (ledController != null && hasDetectedSample && !isNightMutingCamera()) {
+        if (ledController != null && hasDetectedSample && !isNightMutingCamera() && !isUltraEco()) {
             mainHandler.postDelayed(() -> {
-                if (activityResumed && ledController != null && !isNightMutingCamera()) {
+                if (activityResumed && ledController != null && !isNightMutingCamera() && !isUltraEco()) {
                     ledController.applyColor(lastDetectedR, lastDetectedG, lastDetectedB, true);
                 }
             }, 1100L);
@@ -534,6 +552,7 @@ public final class MainActivity extends Activity {
         if (pcSyncClient != null) pcSyncClient.stopSyncPolling();
         if (voiceAssistant != null) voiceAssistant.stopMicLoop();
         stopCameraPipeline(true);
+        if (scanMediaBackdrop != null) scanMediaBackdrop.releaseVideo();
     }
 
     @Override
@@ -553,6 +572,7 @@ public final class MainActivity extends Activity {
             camHandler = null;
         }
         if (audioPlayer != null) audioPlayer.stopStreaming();
+        if (scanMediaBackdrop != null) scanMediaBackdrop.releaseVideo();
         if (voiceAssistant != null) voiceAssistant.shutdown();
         if (ledController != null) ledController.turnOff();
         if (pcSyncClient != null) pcSyncClient.shutdown();
@@ -694,12 +714,12 @@ public final class MainActivity extends Activity {
         topBar.addView(ledView, ledLp);
 
         ledTitleView = new TextView(this);
-        ledTitleView.setText("LED v2.1.8.5 ❄");
+        ledTitleView.setText("LED v2.2");
         ledTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         ledTitleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         topBar.addView(ledTitleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        btnTopAssistant = makePillTextView("🎙 Gemini", 10.2f, true);
+        btnTopAssistant = makePillTextView("Gemini", 10.2f, true);
         LinearLayout.LayoutParams astLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         astLp.rightMargin = dp(5);
@@ -713,21 +733,21 @@ public final class MainActivity extends Activity {
             return true;
         });
 
-        btnTopSettings = makePillTextView("⚙ Настройки", 10.2f, true);
+        btnTopSettings = makePillTextView("Настройки", 10.2f, true);
         LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         setLp.rightMargin = dp(5);
         topBar.addView(btnTopSettings, setLp);
         btnTopSettings.setOnClickListener(v -> openMainSettings());
 
-        batteryPillView = makePillTextView("⚡--%", 10.2f, true);
+        batteryPillView = makePillTextView("--%", 10.2f, true);
         LinearLayout.LayoutParams batLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         batLp.rightMargin = dp(5);
         topBar.addView(batteryPillView, batLp);
         batteryPillView.setOnClickListener(v -> showPowerDialog());
 
-        btnExit = makePillTextView("✕ Выход", 10.2f, true);
+        btnExit = makePillTextView("Выход", 10.2f, true);
         topBar.addView(btnExit);
         btnExit.setOnClickListener(v -> exitAppCleanly());
 
@@ -737,13 +757,13 @@ public final class MainActivity extends Activity {
         linkBar.setGravity(Gravity.CENTER_VERTICAL);
         topBarContainer.addView(linkBar);
 
-        bleStatusBadge = makePillTextView("○ " + bleStripController.getSelectedName(), 9.8f, true);
+        bleStatusBadge = makePillTextView(bleStripController.getSelectedName(), 9.8f, true);
         LinearLayout.LayoutParams bleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         bleLp.rightMargin = dp(5);
         linkBar.addView(bleStatusBadge, bleLp);
         bleStatusBadge.setOnClickListener(v -> openBluetoothPickerDialog());
 
-        pcStatusBadge = makePillTextView("○ ПК...", 9.8f, true);
+        pcStatusBadge = makePillTextView("ПК...", 9.8f, true);
         LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         pcLp.rightMargin = dp(5);
         linkBar.addView(pcStatusBadge, pcLp);
@@ -785,7 +805,7 @@ public final class MainActivity extends Activity {
         voiceOverlay.addView(vTextCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         overlayVoiceState = new TextView(this);
-        overlayVoiceState.setText("🎙 Gemini (" + voiceAssistant.getGeminiModel() + ")");
+        overlayVoiceState.setText("Gemini (" + voiceAssistant.getGeminiModel() + ")");
         overlayVoiceState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         overlayVoiceState.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         vTextCol.addView(overlayVoiceState);
@@ -884,6 +904,8 @@ public final class MainActivity extends Activity {
         musicPageRefs.clear();
         pageTabsRow.removeAllViews();
         pageTabPills.clear();
+        liveAnimatedIcons.clear();
+        tabIconViews.clear();
         sysMonitorInfoView = null;
         btnHubPcResumed = null;
 
@@ -894,14 +916,34 @@ public final class MainActivity extends Activity {
             final int pageIdx = i;
             WorkspaceConfig.WorkspacePage cfg = enabledPages.get(i);
 
-            TextView tab = makePillTextView(cfg.icon, 10f, true);
-            tab.setPadding(dp(7), dp(4), dp(7), dp(4));
+            LinearLayout tabWrap = new LinearLayout(this);
+            tabWrap.setOrientation(LinearLayout.HORIZONTAL);
+            tabWrap.setGravity(Gravity.CENTER);
+            tabWrap.setPadding(dp(6), dp(3), dp(6), dp(3));
+
+            int iconW = cfg.iconWidthDp > 0 ? cfg.iconWidthDp : workspaceConfig.iconWidthDp;
+            int iconH = cfg.iconHeightDp > 0 ? cfg.iconHeightDp : workspaceConfig.iconHeightDp;
+            int tabIconW = Math.max(14, Math.min(48, Math.round(iconW * 0.68f)));
+            int tabIconH = Math.max(14, Math.min(48, Math.round(iconH * 0.68f)));
+
+            Md3IconDrawer.AnimatedIconView iv = new Md3IconDrawer.AnimatedIconView(this);
+            iv.configure(cfg.icon, workspaceConfig.iconStyle, workspaceConfig.iconAnimStyle, 0xFFFFFFFF, isUltraEco());
+            liveAnimatedIcons.add(iv);
+            tabIconViews.add(iv);
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(tabIconW), dp(tabIconH));
+            ivLp.rightMargin = dp(4);
+            tabWrap.addView(iv, ivLp);
+
+            TextView tabLbl = makePillTextView(Md3IconDrawer.labelForKey(cfg.icon), 9.5f, true);
+            tabLbl.setPadding(0, 0, 0, 0);
+            tabWrap.addView(tabLbl);
+
             LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (i < enabledPages.size() - 1) tLp.rightMargin = dp(4);
-            tab.setOnClickListener(v -> workspacePager.setCurrentPage(pageIdx, true));
-            pageTabsRow.addView(tab, tLp);
-            pageTabPills.add(tab);
+            tabWrap.setOnClickListener(v -> workspacePager.setCurrentPage(pageIdx, !isUltraEco()));
+            pageTabsRow.addView(tabWrap, tLp);
+            pageTabPills.add(tabLbl);
 
             View pageView;
             switch (cfg.type) {
@@ -946,12 +988,19 @@ public final class MainActivity extends Activity {
         Md3Palette p = getEffectivePalette(currentPalette);
         boolean amoled = isUiAmoled();
         for (int i = 0; i < pageTabPills.size(); i++) {
-            TextView pill = pageTabPills.get(i);
+            TextView lbl = pageTabPills.get(i);
+            View parentPill = (View) lbl.getParent();
             boolean sel = (i == activeIndex);
-            styleChip(pill,
-                    sel ? p.primaryContainer : (amoled ? 0xFF0A0A0D : p.surfaceContainerHigh),
-                    sel ? p.onPrimaryContainer : p.onSurfaceVariant,
-                    sel ? p.primary : p.outlineVariant);
+            int fill = sel ? p.primaryContainer : (amoled ? 0xFF0A0A0D : p.surfaceContainerHigh);
+            int txtC = sel ? p.onPrimaryContainer : p.onSurfaceVariant;
+            int stroke = sel ? p.primary : p.outlineVariant;
+            styleCard(parentPill, fill, stroke, 16f);
+            lbl.setTextColor(txtC);
+            if (i < tabIconViews.size()) {
+                tabIconViews.get(i).configure(
+                        workspaceConfig.getEnabledPages().get(i).icon,
+                        workspaceConfig.iconStyle, workspaceConfig.iconAnimStyle, txtC, isUltraEco());
+            }
         }
         CodeWorkspaceView activeCw = pageCodeViewMap.get(activeIndex);
         for (CodeWorkspaceView cw : activeCodeViews) {
@@ -1074,14 +1123,14 @@ public final class MainActivity extends Activity {
         previewWrap.addView(reticleView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        sleepPlaceholderView = new TextView(this);
-        sleepPlaceholderView.setText("КАМЕРА\nВЫКЛ");
-        sleepPlaceholderView.setGravity(Gravity.CENTER);
-        sleepPlaceholderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        sleepPlaceholderView.setBackgroundColor(0xD80A101A);
-        sleepPlaceholderView.setVisibility(View.GONE);
-        previewWrap.addView(sleepPlaceholderView, new FrameLayout.LayoutParams(
+        scanMediaBackdrop = new ScanMediaBackdropView(this);
+        scanMediaBackdrop.reloadFromConfig(prefs);
+        scanMediaBackdrop.setVisibility(View.GONE);
+        scanMediaBackdrop.setOnClickListener(v -> openMainSettings());
+        previewWrap.addView(scanMediaBackdrop, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        sleepPlaceholderView = null;
 
         LinearLayout statsCol = new LinearLayout(this);
         statsCol.setOrientation(LinearLayout.VERTICAL);
@@ -1135,7 +1184,7 @@ public final class MainActivity extends Activity {
         sensorCard.addView(btnSyncSource, ssLp);
         btnSyncSource.setOnClickListener(v -> cycleSyncSourceMode());
 
-        btnPcResumed = makeRedesignedButton("▶ Компьютер снова включен", 12f);
+        btnPcResumed = makeRedesignedButton("Компьютер снова включён", 12f);
         btnPcResumed.setVisibility(View.GONE);
         LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1143,12 +1192,12 @@ public final class MainActivity extends Activity {
         sensorCard.addView(btnPcResumed, prLp);
         btnPcResumed.setOnClickListener(v -> resumeScanningAfterNight());
 
-        btnExpandDrawer = makeRedesignedButton("⊞ Все кнопки  ▾", 11.8f);
+        btnExpandDrawer = makeRedesignedButton("Все кнопки  v", 11.8f);
         LinearLayout.LayoutParams edLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         edLp.topMargin = dp(6);
         sensorCard.addView(btnExpandDrawer, edLp);
-        btnExpandDrawer.setOnClickListener(v -> setDrawerExpanded(!drawerExpanded, true));
+        btnExpandDrawer.setOnClickListener(v -> setDrawerExpanded(!drawerExpanded, !isUltraEco()));
 
         buttonsDrawer = new LinearLayout(this);
         buttonsDrawer.setOrientation(LinearLayout.VERTICAL);
@@ -1161,10 +1210,10 @@ public final class MainActivity extends Activity {
         LinearLayout dRow1 = new LinearLayout(this);
         dRow1.setOrientation(LinearLayout.HORIZONTAL);
         buttonsDrawer.addView(dRow1);
-        btnAlarms = makeActionChip("⏰ Буд.");
-        btnTimers = makeActionChip("⏱ Таймер");
-        btnNightMode = makeActionChip("🌙 Ночь");
-        btnBrightness = makeActionChip("☀ 72%");
+        btnAlarms = makeActionChip("Буд.");
+        btnTimers = makeActionChip("Таймер");
+        btnNightMode = makeActionChip("Ночь");
+        btnBrightness = makeActionChip("72%");
         addWeightedChip(dRow1, btnAlarms, true);
         addWeightedChip(dRow1, btnTimers, true);
         addWeightedChip(dRow1, btnNightMode, true);
@@ -1176,8 +1225,8 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dr2Lp.topMargin = dp(5);
         buttonsDrawer.addView(dRow2, dr2Lp);
-        btnPowerMode = makeActionChip("⚡ Оптим.");
-        btnPauseCam = makeActionChip("⏸ Пауза");
+        btnPowerMode = makeActionChip("Оптим.");
+        btnPauseCam = makeActionChip("Пауза");
         btnCleanBg = makeActionChip("Очистка");
         btnRootLed = makeActionChip("LED:Root");
         addWeightedChip(dRow2, btnPowerMode, true);
@@ -1192,9 +1241,9 @@ public final class MainActivity extends Activity {
         dr3Lp.topMargin = dp(5);
         buttonsDrawer.addView(dRow3, dr3Lp);
         btnAnimStyle = makeActionChip("Размытие");
-        btnCameraLens = makeActionChip("📷 Тыл");
+        btnCameraLens = makeActionChip("Тыл");
         btnWbLock = makeActionChip("ББ:Авто");
-        btnZone = makeActionChip("⛶ Центр");
+        btnZone = makeActionChip("Центр");
         addWeightedChip(dRow3, btnAnimStyle, true);
         addWeightedChip(dRow3, btnCameraLens, true);
         addWeightedChip(dRow3, btnWbLock, true);
@@ -1252,7 +1301,7 @@ public final class MainActivity extends Activity {
         orbHeader.addView(hdrTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         ref.assistantState = new TextView(this);
-        ref.assistantState.setText("🎙 " + voiceAssistant.getGeminiModel());
+        ref.assistantState.setText(voiceAssistant.getGeminiModel());
         ref.assistantState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         ref.assistantState.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         themedPrimaryTexts.add(ref.assistantState);
@@ -1265,7 +1314,6 @@ public final class MainActivity extends Activity {
         themedSecondaryTexts.add(ref.assistantReply);
         hdrTexts.addView(ref.assistantReply);
 
-        // Quick Offline / Gemini Command Chips
         LinearLayout qRow1 = new LinearLayout(this);
         qRow1.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams q1Lp = new LinearLayout.LayoutParams(
@@ -1273,10 +1321,10 @@ public final class MainActivity extends Activity {
         q1Lp.topMargin = dp(8);
         leftCol.addView(qRow1, q1Lp);
 
-        addAssistantQuickChip(qRow1, "🌡 Градусы", "Сколько сейчас градусов?", true);
-        addAssistantQuickChip(qRow1, "🕒 Время", "Сколько сейчас времени?", true);
-        addAssistantQuickChip(qRow1, "🔉 -10%", "Сделай тише на 10 процентов", true);
-        addAssistantQuickChip(qRow1, "🔊 +10%", "Сделай громче на 10 процентов", false);
+        addAssistantQuickChip(qRow1, "Градусы", "Сколько сейчас градусов?", true);
+        addAssistantQuickChip(qRow1, "Время", "Сколько сейчас времени?", true);
+        addAssistantQuickChip(qRow1, "Тише -10%", "Сделай тише на 10 процентов", true);
+        addAssistantQuickChip(qRow1, "Громче +10%", "Сделай громче на 10 процентов", false);
 
         LinearLayout qRow2 = new LinearLayout(this);
         qRow2.setOrientation(LinearLayout.HORIZONTAL);
@@ -1285,8 +1333,8 @@ public final class MainActivity extends Activity {
         q2Lp.topMargin = dp(6);
         leftCol.addView(qRow2, q2Lp);
 
-        addAssistantQuickChip(qRow2, "🎵 Что играет?", "Что сейчас играет на компе и в каком приложении?", true);
-        addAssistantQuickChip(qRow2, "🎙 Настроить", "__SETTINGS__", false);
+        addAssistantQuickChip(qRow2, "Что играет?", "Что сейчас играет на компе и в каком приложении?", true);
+        addAssistantQuickChip(qRow2, "Настроить ИИ", "__SETTINGS__", false);
 
         LinearLayout askRow = new LinearLayout(this);
         askRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1328,7 +1376,7 @@ public final class MainActivity extends Activity {
         rightCol.addView(rHdr);
 
         TextView mHdr = new TextView(this);
-        mHdr.setText("🎵 Музыка с ПК & OpenRGB");
+        mHdr.setText("Музыка с ПК и OpenRGB");
         mHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         mHdr.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         themedPrimaryTexts.add(mHdr);
@@ -1363,7 +1411,7 @@ public final class MainActivity extends Activity {
         }
 
         ref.btnSpeaker = makeRedesignedButton(
-                (audioPlayer != null && audioPlayer.isStreaming()) ? "⏹ Стоп звук ПК" : "🔊 Звук ПК на телефон",
+                (audioPlayer != null && audioPlayer.isStreaming()) ? "Стоп звук ПК" : "Звук ПК на телефон",
                 12f);
         themedHubButtons.add(ref.btnSpeaker);
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
@@ -1388,7 +1436,7 @@ public final class MainActivity extends Activity {
         s1Lp.rightMargin = dp(6);
         botRow.addView(ref.btnSource, s1Lp);
 
-        TextView btnDnsQuick = makeRedesignedButton("🌐 DNS: " + dnsManager.getSavedHost(), 11f);
+        TextView btnDnsQuick = makeRedesignedButton("DNS: " + dnsManager.getSavedHost(), 11f);
         themedHubButtons.add(btnDnsQuick);
         btnDnsQuick.setOnClickListener(v -> FeatureDialogs.showPrivateDnsDialog(this, dnsManager, null));
         botRow.addView(btnDnsQuick, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1455,7 +1503,7 @@ public final class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         container.addView(topRow);
 
-        ref.cityBtn = makeRedesignedButton("📍 " + weatherController.getCityName() + " ▾", 13f);
+        ref.cityBtn = makeRedesignedButton(weatherController.getCityName() + " v", 13f);
         ref.cityBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
         themedHubButtons.add(ref.cityBtn);
         ref.cityBtn.setOnClickListener(v -> SettingsDialogs.showCityPickerDialog(
@@ -1498,11 +1546,16 @@ public final class MainActivity extends Activity {
         lhLp.rightMargin = dp(10);
         midRow.addView(leftHero, lhLp);
 
-        ref.bigIcon = new TextView(this);
-        ref.bigIcon.setText("🌤");
-        ref.bigIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f);
-        ref.bigIcon.setPadding(0, 0, dp(14), 0);
-        leftHero.addView(ref.bigIcon);
+        ref.bigVectorIcon = new Md3IconDrawer.AnimatedIconView(this);
+        ref.bigVectorIcon.configure(Md3IconDrawer.KEY_WEATHER, workspaceConfig.iconStyle, workspaceConfig.iconAnimStyle, 0xFF7CEEFF, isUltraEco());
+        liveAnimatedIcons.add(ref.bigVectorIcon);
+        LinearLayout.LayoutParams biLp = new LinearLayout.LayoutParams(
+                dp(Math.max(36, workspaceConfig.iconWidthDp * 2)),
+                dp(Math.max(36, workspaceConfig.iconHeightDp * 2)));
+        biLp.rightMargin = dp(12);
+        leftHero.addView(ref.bigVectorIcon, biLp);
+
+        ref.bigIcon = null;
 
         LinearLayout tempCol = new LinearLayout(this);
         tempCol.setOrientation(LinearLayout.VERTICAL);
@@ -1556,13 +1609,13 @@ public final class MainActivity extends Activity {
         container.addView(hdr);
 
         TextView title = new TextView(this);
-        title.setText(cfg.icon + " " + cfg.title);
+        title.setText(cfg.title);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         themedPrimaryTexts.add(title);
         hdr.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnEditHere = makeRedesignedButton("🎨 Дизайн и Экраны", 11.5f);
+        TextView btnEditHere = makeRedesignedButton("Дизайн и Экраны", 11.5f);
         btnEditHere.setPadding(dp(12), dp(6), dp(12), dp(6));
         themedHubButtons.add(btnEditHere);
         btnEditHere.setOnClickListener(v -> openMainSettings());
@@ -1577,10 +1630,10 @@ public final class MainActivity extends Activity {
         g1Lp.topMargin = dp(8);
         container.addView(g1, g1Lp);
 
-        addHubCardButton(g1, "⏰ Будильники", "Расписание и сигнал", v -> openAlarmsDialog(), true);
-        addHubCardButton(g1, "⏱ Таймеры", "Обратный отсчёт", v -> openTimersDialog(), true);
-        addHubCardButton(g1, "🌙 Ночной режим", "2 графика + датчик", v -> openNightModeDialog(), true);
-        addHubCardButton(g1, "🌐 Частный DNS", dnsManager.getSavedHost(), v -> FeatureDialogs.showPrivateDnsDialog(this, dnsManager, this::pushPhoneConfigToPc), false);
+        addHubCardButton(g1, Md3IconDrawer.KEY_ALARM, "Будильники", "Расписание и сигнал", v -> openAlarmsDialog(), true);
+        addHubCardButton(g1, Md3IconDrawer.KEY_TIMER, "Таймеры", "Обратный отсчёт", v -> openTimersDialog(), true);
+        addHubCardButton(g1, Md3IconDrawer.KEY_NIGHT, "Ночной режим", "2 графика + датчик", v -> openNightModeDialog(), true);
+        addHubCardButton(g1, Md3IconDrawer.KEY_DNS, "Частный DNS", dnsManager.getSavedHost(), v -> FeatureDialogs.showPrivateDnsDialog(this, dnsManager, this::pushPhoneConfigToPc), false);
 
         LinearLayout g2 = new LinearLayout(this);
         g2.setOrientation(LinearLayout.HORIZONTAL);
@@ -1589,10 +1642,10 @@ public final class MainActivity extends Activity {
         g2Lp.topMargin = dp(8);
         container.addView(g2, g2Lp);
 
-        addHubCardButton(g2, "📡 BLE / Nollie", bleStripController.getSelectedName(), v -> openBluetoothPickerDialog(), true);
-        addHubCardButton(g2, "🎙 Gemini AI", "Модель и голос", v -> FeatureDialogs.showVoiceAssistantDialog(this, voiceAssistant, this::pushPhoneConfigToPc), true);
-        addHubCardButton(g2, "⚡ Питание", powerMode.label, v -> showPowerDialog(), true);
-        addHubCardButton(g2, "🖥 ПК / Wi-Fi IP", "Настройка ADB/LAN", v -> showPcIpDialog(), false);
+        addHubCardButton(g2, Md3IconDrawer.KEY_BLE, "BLE (до 6)", bleStripController.getSelectedName(), v -> openBluetoothPickerDialog(), true);
+        addHubCardButton(g2, Md3IconDrawer.KEY_VOICE, "Gemini AI", "Модель и голос", v -> FeatureDialogs.showVoiceAssistantDialog(this, voiceAssistant, this::pushPhoneConfigToPc), true);
+        addHubCardButton(g2, Md3IconDrawer.KEY_POWER, "Питание", powerMode.label, v -> showPowerDialog(), true);
+        addHubCardButton(g2, Md3IconDrawer.KEY_PC, "ПК / Wi-Fi IP", "Настройка ADB/LAN", v -> showPcIpDialog(), false);
 
         if (cfg.showQuickPalette) {
             LinearLayout swRow = new LinearLayout(this);
@@ -1617,7 +1670,7 @@ public final class MainActivity extends Activity {
             }
         }
 
-        btnHubPcResumed = makeRedesignedButton("▶ Компьютер снова включен", 12.5f);
+        btnHubPcResumed = makeRedesignedButton("Компьютер снова включён", 12.5f);
         btnHubPcResumed.setVisibility((pcResumeHold && (nightModeController == null || !nightModeController.isNightActive()))
                 ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams hpLp = new LinearLayout.LayoutParams(
@@ -1641,7 +1694,7 @@ public final class MainActivity extends Activity {
         container.addView(hdr);
 
         TextView title = new TextView(this);
-        title.setText(cfg.icon + " " + cfg.title);
+        title.setText(cfg.title);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         themedPrimaryTexts.add(title);
@@ -1679,7 +1732,7 @@ public final class MainActivity extends Activity {
         container.addView(hdr);
 
         TextView title = new TextView(this);
-        title.setText(cfg.icon + " " + cfg.title);
+        title.setText(cfg.title);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         themedPrimaryTexts.add(title);
@@ -1698,7 +1751,7 @@ public final class MainActivity extends Activity {
 
         TextView noteTxt = new TextView(this);
         noteTxt.setText(cfg.noteText.isEmpty()
-                ? "Пользовательский экран. Нажмите «⚙ Настройки → Экраны», чтобы изменить."
+                ? "Пользовательский экран. Откройте Настройки -> Экраны для редактирования."
                 : cfg.noteText);
         noteTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         themedPrimaryTexts.add(noteTxt);
@@ -1708,19 +1761,33 @@ public final class MainActivity extends Activity {
     }
 
     private void addHubCardButton(
-            LinearLayout row, String title, String sub, View.OnClickListener listener, boolean rightGap) {
+            LinearLayout row, String iconKey, String title, String sub, View.OnClickListener listener, boolean rightGap) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setPadding(dp(12), dp(8), dp(12), dp(8));
         styledSubCards.add(card);
+
+        LinearLayout topHdr = new LinearLayout(this);
+        topHdr.setOrientation(LinearLayout.HORIZONTAL);
+        topHdr.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(topHdr);
+
+        Md3IconDrawer.AnimatedIconView iv = new Md3IconDrawer.AnimatedIconView(this);
+        int wDp = Math.max(16, Math.min(54, workspaceConfig.iconWidthDp));
+        int hDp = Math.max(16, Math.min(54, workspaceConfig.iconHeightDp));
+        iv.configure(iconKey, workspaceConfig.iconStyle, workspaceConfig.iconAnimStyle, 0xFF7CEEFF, isUltraEco());
+        liveAnimatedIcons.add(iv);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(wDp), dp(hDp));
+        ivLp.rightMargin = dp(8);
+        topHdr.addView(iv, ivLp);
 
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         themedPrimaryTexts.add(t);
-        card.addView(t);
+        topHdr.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView s = new TextView(this);
         s.setText(sub);
@@ -1763,17 +1830,42 @@ public final class MainActivity extends Activity {
 
             if (!firstSync) {
                 boolean visChanged = false;
+                boolean rebuildNeeded = false;
                 WorkspaceConfig.UiDesignStyle ds = WorkspaceConfig.UiDesignStyle.fromName(s.designStyle);
                 if (!s.designStyle.isEmpty() && ds != workspaceConfig.designStyle) {
                     workspaceConfig.designStyle = ds;
-                    workspaceConfig.saveSettings();
                     visChanged = true;
                 }
+                Md3IconDrawer.IconStyle is = Md3IconDrawer.IconStyle.fromName(s.iconStyle);
+                if (!s.iconStyle.isEmpty() && is != workspaceConfig.iconStyle) {
+                    workspaceConfig.iconStyle = is;
+                    rebuildNeeded = true;
+                }
+                if (s.iconWidthDp >= 16 && s.iconHeightDp >= 16
+                        && (s.iconWidthDp != workspaceConfig.iconWidthDp || s.iconHeightDp != workspaceConfig.iconHeightDp)) {
+                    workspaceConfig.iconWidthDp = s.iconWidthDp;
+                    workspaceConfig.iconHeightDp = s.iconHeightDp;
+                    rebuildNeeded = true;
+                }
+                if (!s.fontPreset.isEmpty()) {
+                    FontManager.FontPreset fp = FontManager.FontPreset.fromName(s.fontPreset);
+                    if (fp != workspaceConfig.fontPreset) { workspaceConfig.fontPreset = fp; visChanged = true; }
+                }
+                if (s.fontSizeScalePct >= 75 && s.fontSizeScalePct != workspaceConfig.fontSizeScalePct) {
+                    workspaceConfig.fontSizeScalePct = s.fontSizeScalePct;
+                    visChanged = true;
+                }
+                if (visChanged || rebuildNeeded) workspaceConfig.saveSettings();
                 WorkspaceConfig.SyncSourceMode sm = WorkspaceConfig.SyncSourceMode.fromName(s.syncSourceMode);
                 if (!s.syncSourceMode.isEmpty() && sm != workspaceConfig.syncSourceMode) {
                     setSyncSourceMode(sm, false);
                 }
-                if (visChanged) applyPaletteVisuals(currentPalette);
+                if (rebuildNeeded) {
+                    int cur = workspacePager != null ? workspacePager.getCurrentPage() : 0;
+                    rebuildWorkspacePages(cur);
+                } else if (visChanged) {
+                    applyPaletteVisuals(currentPalette);
+                }
             }
 
             if (s.workspacesJson != null && workspaceConfig.mergeRemoteCodeWorkspaces(s.workspacesJson)) {
@@ -1804,7 +1896,7 @@ public final class MainActivity extends Activity {
                 ? "Сейчас играет: (тишина / ожидание плеера)"
                 : (s.playingArtist.isEmpty() ? s.playingTitle : (s.playingArtist + " — " + s.playingTitle));
         for (MusicVoicePageRef r : musicPageRefs) {
-            if (r.trackTitle != null) r.trackTitle.setText("🎵 " + trackLine);
+            if (r.trackTitle != null) r.trackTitle.setText(trackLine);
             if (r.trackMeta != null) {
                 r.trackMeta.setText(String.format(Locale.US, "Приложение: %s • Громкость ПК: %d%% • OpenRGB: %d",
                         s.playingApp, s.pcVolume, s.openRgbCount));
@@ -1819,8 +1911,8 @@ public final class MainActivity extends Activity {
         if (workspaceConfig.syncSourceMode != WorkspaceConfig.SyncSourceMode.CAMERA && !isScanningBlocked()) {
             applyNonCameraSyncColor(s.r, s.g, s.b,
                     workspaceConfig.syncSourceMode == WorkspaceConfig.SyncSourceMode.PC_MUSIC
-                            ? "🎵 Музыка ПК (" + s.playingApp + ")"
-                            : "🌈 OpenRGB / Nollie (" + s.openRgbCount + ")");
+                            ? "Музыка ПК (" + s.playingApp + ")"
+                            : "OpenRGB / Nollie (" + s.openRgbCount + ")");
         }
     }
 
@@ -1839,10 +1931,12 @@ public final class MainActivity extends Activity {
         if (ledView != null) ledView.setLedState(argb, true);
         if (ledTitleView != null) ledTitleView.setText("LED " + hex);
         if (statusLineView != null) statusLineView.setText(statusTxt + " • " + hex);
-        if (!isNightMutingCamera()) {
+        if (!isNightMutingCamera() && !isUltraEco()) {
             ledController.applyColor(r, g, b, false);
-            bleStripController.setColor(r, g, b);
+        } else if (isUltraEco()) {
+            ledController.turnOff();
         }
+        bleStripController.setColor(r, g, b);
         animateToColor(r, g, b);
     }
 
@@ -1855,10 +1949,11 @@ public final class MainActivity extends Activity {
         Md3Palette p = getEffectivePalette(currentPalette);
         for (MusicVoicePageRef r : musicPageRefs) {
             if (r.orb != null) {
+                r.orb.configureMotion(workspaceConfig.orbAnimStyle, isUltraEco());
                 r.orb.setAppearance(p.primary);
                 r.orb.setActiveState(isActive, level);
             }
-            if (r.assistantState != null) r.assistantState.setText("🎙 " + state.label);
+            if (r.assistantState != null) r.assistantState.setText(state.label);
             if (r.assistantReply != null && reply != null && !reply.isEmpty()) r.assistantReply.setText(reply);
         }
 
@@ -1866,9 +1961,10 @@ public final class MainActivity extends Activity {
             mainHandler.removeCallbacks(hideVoiceOverlayRunnable);
             if (isActive || (reply != null && !reply.isEmpty() && state != VoiceAssistantController.State.IDLE)) {
                 voiceOverlay.setVisibility(View.VISIBLE);
+                overlayVoiceOrb.configureMotion(workspaceConfig.orbAnimStyle, isUltraEco());
                 overlayVoiceOrb.setAppearance(p.primary);
                 overlayVoiceOrb.setActiveState(isActive, level);
-                overlayVoiceState.setText("✨ " + voiceAssistant.getGeminiModel() + " • " + state.label);
+                overlayVoiceState.setText(voiceAssistant.getGeminiModel() + " • " + state.label);
                 overlayVoiceState.setTextColor(p.primary);
                 overlayVoiceTranscript.setText(transcript == null || transcript.isEmpty() ? "" : ("Вы: «" + transcript + "»"));
                 overlayVoiceTranscript.setTextColor(p.onSurfaceVariant);
@@ -1911,6 +2007,11 @@ public final class MainActivity extends Activity {
             JSONObject obj = new JSONObject();
             obj.put("designStyle", workspaceConfig.designStyle.name());
             obj.put("syncSourceMode", workspaceConfig.syncSourceMode.name());
+            obj.put("iconStyle", workspaceConfig.iconStyle.name());
+            obj.put("iconWidthDp", workspaceConfig.iconWidthDp);
+            obj.put("iconHeightDp", workspaceConfig.iconHeightDp);
+            obj.put("fontPreset", workspaceConfig.fontPreset.name());
+            obj.put("fontSizeScalePct", workspaceConfig.fontSizeScalePct);
             obj.put("privateDnsHost", dnsManager.getSavedHost());
             obj.put("privateDnsEnabled", dnsManager.isEnabled());
             obj.put("wakeWords", voiceAssistant.getWakeWordsCsv());
@@ -1935,9 +2036,13 @@ public final class MainActivity extends Activity {
         int subCardFill = amoled ? 0xFF0A0A0D : p.surfaceContainerHigh;
 
         for (WeatherScreenViewRef ref : weatherScreenRefs) {
-            if (ref.cityBtn != null) ref.cityBtn.setText("📍 " + d.cityName + " ▾");
+            if (ref.cityBtn != null) ref.cityBtn.setText(d.cityName + " v");
             if (ref.metaBadge != null) ref.metaBadge.setText(d.sourceTag + " • " + d.updatedTime);
-            if (ref.bigIcon != null) ref.bigIcon.setText(WeatherController.iconForWmoCode(d.weatherCode, d.isDay));
+            if (ref.bigVectorIcon != null) {
+                ref.bigVectorIcon.configure(
+                        WeatherController.iconForWmoCode(d.weatherCode, d.isDay),
+                        workspaceConfig.iconStyle, workspaceConfig.iconAnimStyle, p.primary, isUltraEco());
+            }
             if (ref.bigTemp != null) ref.bigTemp.setText(d.weatherCode < 0 ? "--°" : (Math.round(d.tempC) + "°C"));
             if (ref.condText != null) ref.condText.setText(WeatherController.describeWmoCode(d.weatherCode, d.isDay)
                     + (d.region.isEmpty() ? "" : " • " + d.region));
@@ -1959,7 +2064,7 @@ public final class MainActivity extends Activity {
                     styleCard(card, subCardFill, p.outlineVariant, 16f);
 
                     TextView td = new TextView(this);
-                    td.setText(df.dayLabel + " " + WeatherController.iconForWmoCode(df.weatherCode, true));
+                    td.setText(df.dayLabel + " (" + WeatherController.shortBadgeForWmoCode(df.weatherCode, true) + ")");
                     td.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
                     td.setTextColor(p.onSurface);
                     td.setGravity(Gravity.CENTER);
@@ -1989,11 +2094,11 @@ public final class MainActivity extends Activity {
             mainHandler.postDelayed(autoCollapseDrawerRunnable, 15_000L);
         }
         if (btnExpandDrawer != null) {
-            btnExpandDrawer.setText(expand ? "✕ Свернуть кнопки  ▴" : "⊞ Все кнопки  ▾");
+            btnExpandDrawer.setText(expand ? "Свернуть кнопки  ^" : "Все кнопки  v");
         }
         if (buttonsDrawer == null) return;
         buttonsDrawer.animate().cancel();
-        if (!animate) {
+        if (!animate || isUltraEco()) {
             buttonsDrawer.setVisibility(expand ? View.VISIBLE : View.GONE);
             buttonsDrawer.setAlpha(expand ? 1f : 0f);
             buttonsDrawer.setTranslationY(0f);
@@ -2032,18 +2137,21 @@ public final class MainActivity extends Activity {
         long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
         long maxMb = rt.maxMemory() / (1024L * 1024L);
         sysMonitorInfoView.setText(String.format(Locale.US,
-                "Версия: MD3 Ambient Sync v2.1.8.5 (Зимне-весёлое обновление)\n"
-                        + "Дизайн: %s • Источник: %s\n"
+                "Версия: MD3 Ambient Sync v2.2.0\n"
+                        + "Дизайн: %s • Иконки: %s (%dx%ddp)\n"
+                        + "Шрифт: %s (%d%%) • Источник: %s\n"
                         + "Питание: %s • %s (CPU cap %d МГц)\n"
                         + "Частный DNS: %s (%s)\n"
                         + "LED драйвер: %s • BLE: %s\n"
                         + "ПК-канал: %s • Память: %d/%d МБ",
                 workspaceConfig.designStyle.label,
+                workspaceConfig.iconStyle.label, workspaceConfig.iconWidthDp, workspaceConfig.iconHeightDp,
+                workspaceConfig.fontPreset.label, workspaceConfig.fontSizeScalePct,
                 workspaceConfig.syncSourceMode.label,
                 bat.formatCompact(), powerMode.label, powerMode.cpuMaxFreqKhz / 1000,
                 dnsManager.readSystemDnsMode(),
                 dnsManager.readSystemDnsSpecifier().isEmpty() ? "-" : dnsManager.readSystemDnsSpecifier(),
-                ledController.isRootSysfsEnabled() ? "Root sysfs RGB" : "Notification",
+                isUltraEco() ? "ВЫКЛ (Ультра)" : (ledController.isRootSysfsEnabled() ? "Root sysfs RGB" : "Notification"),
                 bleStripController.getSelectedName(),
                 pcConnectedFlag ? "Подключён" : "Ожидание",
                 usedMb, maxMb));
@@ -2092,7 +2200,7 @@ public final class MainActivity extends Activity {
     private boolean isUiAmoled() {
         boolean nightOn = nightModeController != null && nightModeController.isNightActive();
         if (nightOn) return true;
-        if (powerMode == SystemPowerManager.PowerMode.ECO || powerMode == SystemPowerManager.PowerMode.ULTRA) {
+        if (powerMode == SystemPowerManager.PowerMode.ECO || isUltraEco()) {
             return true;
         }
         return powerMode.amoledBlack
@@ -2104,9 +2212,10 @@ public final class MainActivity extends Activity {
         Md3Palette p = getEffectivePalette(currentPalette);
         boolean lg = workspaceConfig != null && workspaceConfig.designStyle == WorkspaceConfig.UiDesignStyle.LIQUID_GLASS;
         boolean amoled = isUiAmoled();
+        boolean noBorders = isUltraEco();
         int glassPct = workspaceConfig != null ? workspaceConfig.glassIntensityPct : 78;
         v.setBackground(ExpressiveViews.LiquidGlassHelper.buildSurfaceDrawable(
-                fill, stroke, p.primary, dp(radiusDp), dp(1), lg, amoled, glassPct));
+                fill, stroke, p.primary, dp(radiusDp), noBorders ? 0f : dp(1), lg, amoled, glassPct, noBorders));
     }
 
     private void styleChip(TextView tv, int fill, int textColor, int stroke) {
@@ -2114,9 +2223,10 @@ public final class MainActivity extends Activity {
         Md3Palette p = getEffectivePalette(currentPalette);
         boolean lg = workspaceConfig != null && workspaceConfig.designStyle == WorkspaceConfig.UiDesignStyle.LIQUID_GLASS;
         boolean amoled = isUiAmoled();
+        boolean noBorders = isUltraEco();
         int glassPct = workspaceConfig != null ? workspaceConfig.glassIntensityPct : 78;
         tv.setBackground(ExpressiveViews.LiquidGlassHelper.buildSurfaceDrawable(
-                fill, stroke, p.primary, dp(16), dp(1), lg, amoled, glassPct));
+                fill, stroke, p.primary, dp(16), noBorders ? 0f : dp(1), lg, amoled, glassPct, noBorders));
         tv.setTextColor(textColor);
     }
 
@@ -2169,7 +2279,7 @@ public final class MainActivity extends Activity {
             mainHandler.removeCallbacks(ultraWakeRunnable);
             stopCameraPipeline(false);
             if (isNightMutingCamera() && ledController != null) ledController.muteTemporarily();
-            if (statusLineView != null) statusLineView.setText("🌙 " + nightModeController.getActiveReason() + " • скан выкл");
+            if (statusLineView != null) statusLineView.setText(nightModeController.getActiveReason() + " • скан выкл");
         } else if (pcResumeHold) {
             mainHandler.removeCallbacks(ultraWakeRunnable);
             stopCameraPipeline(false);
@@ -2186,16 +2296,14 @@ public final class MainActivity extends Activity {
 
     private void restartSnowTicker() {
         mainHandler.removeCallbacks(snowTickRunnable);
-        boolean onCodePage = workspacePager != null && pageCodeViewMap.get(workspacePager.getCurrentPage()) != null;
-        if (activityResumed && workspaceConfig != null && workspaceConfig.winterSnowEnabled
-                && !isUiAmoled() && !onCodePage) {
-            mainHandler.postDelayed(snowTickRunnable, powerMode == SystemPowerManager.PowerMode.NORMAL ? 110L : 220L);
+        if (activityResumed && !isUltraEco()) {
+            mainHandler.postDelayed(snowTickRunnable, powerMode == SystemPowerManager.PowerMode.NORMAL ? 95L : 185L);
         }
     }
 
     private void showAlertOverlay(boolean isAlarm, String title, String subtitle) {
         if (alertOverlay == null) return;
-        alertTitleView.setText((isAlarm ? "⏰ " : "⏱ ") + title);
+        alertTitleView.setText((isAlarm ? "Будильник: " : "Таймер: ") + title);
         alertSubView.setText(subtitle == null ? "" : subtitle);
         btnAlertSnooze.setText(isAlarm ? "+5 мин" : "+1 мин");
         alertOverlay.setVisibility(View.VISIBLE);
@@ -2220,11 +2328,24 @@ public final class MainActivity extends Activity {
             clockPlateView.setBackground(null);
             return;
         }
+        boolean noBorders = isUltraEco();
+        boolean tintAmb = workspaceConfig.clockPlateTintedByAmbient;
+        int sr = Color.red(p.seed), sg = Color.green(p.seed), sb = Color.blue(p.seed);
+        int tintedMid = tintAmb
+                ? Color.argb(amoled ? 232 : 210, Math.min(255, sr / 3 + 18), Math.min(255, sg / 3 + 22), Math.min(255, sb / 3 + 28))
+                : (amoled ? 0xFF0F0E16 : p.surfaceContainer);
+        int tintedTop = tintAmb
+                ? Color.argb(amoled ? 236 : 218, Math.min(255, sr / 2 + 24), Math.min(255, sg / 2 + 28), Math.min(255, sb / 2 + 34))
+                : 0xCC1B2638;
+        int tintedBot = tintAmb
+                ? Color.argb(amoled ? 228 : 204, Math.max(8, sr / 5 + 8), Math.max(8, sg / 5 + 10), Math.max(12, sb / 5 + 14))
+                : 0xCC0D131E;
+
         boolean lg = workspaceConfig.designStyle == WorkspaceConfig.UiDesignStyle.LIQUID_GLASS;
         if (lg && !amoled) {
             clockPlateView.setBackground(ExpressiveViews.LiquidGlassHelper.buildSurfaceDrawable(
-                    p.surfaceContainer, p.primary, p.primary, dp(workspaceConfig.clockPlateRadiusDp), dp(1.5f),
-                    true, false, Math.min(100, workspaceConfig.glassIntensityPct + 10)));
+                    tintedMid, p.primary, p.seed, dp(workspaceConfig.clockPlateRadiusDp),
+                    noBorders ? 0f : dp(1.5f), true, false, Math.min(100, workspaceConfig.glassIntensityPct + 10), noBorders));
             return;
         }
         float radius = workspaceConfig.clockPlateRadiusDp;
@@ -2232,22 +2353,23 @@ public final class MainActivity extends Activity {
         gd.setCornerRadius(dp(radius));
         switch (workspaceConfig.clockPlateStyle) {
             case NEON_GLOW:
-                gd.setColor(amoled ? 0xE60B0A10 : 0xD815121F);
-                gd.setStroke(dp(2), p.primary);
+                gd = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{tintedMid, tintedBot});
+                gd.setCornerRadius(dp(radius));
+                gd.setStroke(noBorders ? 0 : dp(2), p.primary);
                 break;
             case GLASS_3D:
-                gd = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xCC1B2638, 0xCC0D131E});
+                gd = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{tintedTop, tintedBot});
                 gd.setCornerRadius(dp(radius));
-                gd.setStroke(dp(1.5f), 0x88BCEEFF);
+                gd.setStroke(noBorders ? 0 : dp(1.5f), tintAmb ? p.primary : 0x88BCEEFF);
                 break;
             case AMOLED_CLEAN:
-                gd.setColor(0xFF07070A);
-                gd.setStroke(dp(1), p.outlineVariant);
+                gd.setColor(tintAmb ? Color.argb(235, Math.min(48, sr / 6 + 6), Math.min(48, sg / 6 + 6), Math.min(54, sb / 6 + 8)) : 0xFF07070A);
+                gd.setStroke(noBorders ? 0 : dp(1), p.outlineVariant);
                 break;
             case TONAL_CARD:
             default:
-                gd.setColor(amoled ? 0xFF0F0E16 : p.surfaceContainer);
-                gd.setStroke(dp(1.2f), p.primaryContainer);
+                gd.setColor(tintedMid);
+                gd.setStroke(noBorders ? 0 : dp(1.2f), p.primaryContainer);
                 break;
         }
         clockPlateView.setBackground(gd);
@@ -2275,13 +2397,23 @@ public final class MainActivity extends Activity {
         styleClockBackdropPlate(p, amoled);
         styleCard(dateDayPill, pillFill, borderStroke, 20f);
         styleCard(sensorCard, cardMid, borderStroke, 24f);
+        boolean noBorders = isUltraEco();
         if (voiceOverlay != null) {
             GradientDrawable vg = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
                     new int[]{0xEC101E30, 0xF208101C});
             vg.setCornerRadius(dp(24));
-            vg.setStroke(dp(1.5f), p.primary);
+            vg.setStroke(noBorders ? 0 : dp(1.5f), p.primary);
             voiceOverlay.setBackground(vg);
+        }
+        if (scanMediaBackdrop != null) {
+            scanMediaBackdrop.setAppearance(p.seed, workspaceConfig.scanAnimStyle, noBorders);
+        }
+        if (clockView != null && workspaceConfig != null) {
+            clockView.setClockTypeface(FontManager.resolveTypeface(this, workspaceConfig.fontPreset, Typeface.BOLD));
+        }
+        if (workspaceConfig != null && workspacePager != null) {
+            FontManager.applyTypographyRecursively(workspacePager, this, workspaceConfig.fontPreset, workspaceConfig.fontSizeScalePct, false);
         }
 
         for (View v : styledSurfaceCards) styleCard(v, cardLow, borderStroke, 26f);
@@ -2292,8 +2424,10 @@ public final class MainActivity extends Activity {
         for (TextView b : themedHubButtons) styleChip(b, p.primaryContainer, p.onPrimaryContainer, p.outlineVariant);
 
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        float fontScale = workspaceConfig != null ? (workspaceConfig.fontSizeScalePct / 100f) : 1.0f;
         if (clockView != null) {
-            clockView.setAppearance(landscape ? 52f : 50f, landscape ? 44f : 42f, p.onSurface, p.primary, p.onSurfaceVariant);
+            clockView.setAppearance((landscape ? 52f : 50f) * fontScale, (landscape ? 44f : 42f) * fontScale,
+                    p.onSurface, p.primary, p.onSurfaceVariant);
         }
         if (dayView != null) dayView.setTextColor(amoled ? p.primary : p.onSecondaryContainer);
         if (dateView != null) dateView.setTextColor(p.onSurfaceVariant);
@@ -2306,7 +2440,7 @@ public final class MainActivity extends Activity {
             GradientDrawable circle = new GradientDrawable();
             circle.setShape(GradientDrawable.OVAL);
             circle.setColor(nightOn && nightModeController.muteLightsAndCam ? p.primary : p.seed);
-            circle.setStroke(dp(2), p.onSurface);
+            circle.setStroke(isUltraEco() ? 0 : dp(2), p.onSurface);
             colorSwatchCircle.setBackground(circle);
         }
 
@@ -2350,7 +2484,7 @@ public final class MainActivity extends Activity {
     private void animateToColor(int r, int g, int b) {
         final Md3Palette start = currentPalette;
         final Md3Palette end = Md3Palette.fromSeed(r, g, b);
-        if (powerMode == SystemPowerManager.PowerMode.ULTRA
+        if (isUltraEco()
                 || (nightModeController != null && nightModeController.isNightActive())) {
             currentPalette = end;
             applyPaletteVisuals(currentPalette);
@@ -2463,19 +2597,19 @@ public final class MainActivity extends Activity {
         String alarmText = alarmTimerManager != null ? alarmTimerManager.formatNextAlarmBadge(cal) : "";
         boolean nightOn = nightModeController != null && nightModeController.isNightActive();
 
-        if (btnTimers != null) btnTimers.setText(timerText.isEmpty() ? "⏱ Таймер" : timerText);
-        if (btnAlarms != null) btnAlarms.setText(alarmText.isEmpty() ? "⏰ Буд." : alarmText);
-        if (btnNightMode != null) btnNightMode.setText(nightOn ? "🌙 Ночь" : "☀ День");
+        if (btnTimers != null) btnTimers.setText(timerText.isEmpty() ? "Таймер" : timerText);
+        if (btnAlarms != null) btnAlarms.setText(alarmText.isEmpty() ? "Буд." : alarmText);
+        if (btnNightMode != null) btnNightMode.setText(nightOn ? "Ночь" : "День");
         if (btnBrightness != null) {
             float effBr = getEffectiveBrightness();
-            btnBrightness.setText("☀ " + (effBr < 0f ? 100 : Math.round(effBr * 100f)) + "%");
+            btnBrightness.setText((effBr < 0f ? 100 : Math.round(effBr * 100f)) + "%");
         }
 
         if (heroToolsBadge != null) {
             List<String> parts = new ArrayList<>();
             if (!timerText.isEmpty()) parts.add(timerText);
             if (!alarmText.isEmpty()) parts.add(alarmText);
-            if (nightOn && nightModeController != null) parts.add("🌙 " + nightModeController.getActiveReason());
+            if (nightOn && nightModeController != null) parts.add(nightModeController.getActiveReason());
             if (parts.isEmpty()) heroToolsBadge.setVisibility(View.GONE);
             else {
                 StringBuilder sb = new StringBuilder();
@@ -2490,15 +2624,14 @@ public final class MainActivity extends Activity {
     }
 
     private void syncToggleLabels() {
-        ExpressiveViews.ClockAnimStyle effectiveAnim =
-                (powerMode == SystemPowerManager.PowerMode.ULTRA) ? ExpressiveViews.ClockAnimStyle.FADE : animStyle;
+        ExpressiveViews.ClockAnimStyle effectiveAnim = animStyle;
         if (btnAnimStyle != null) btnAnimStyle.setText(animStyle.label);
-        if (btnCameraLens != null) btnCameraLens.setText(useFrontCamera ? "📷 Фронт" : "📷 Тыл");
+        if (btnCameraLens != null) btnCameraLens.setText(useFrontCamera ? "Фронт" : "Тыл");
         if (btnWbLock != null) btnWbLock.setText(fixedDaylightWb ? "ББ:Фикс" : "ББ:Авто");
-        if (btnZone != null) btnZone.setText(analyzer.isFullFrameMode() ? "⛶ Вся" : "⛶ Центр");
-        if (btnPowerMode != null) btnPowerMode.setText("⚡ " + powerMode.shortLabel);
-        if (btnRootLed != null) btnRootLed.setText(ledController.isRootSysfsEnabled() ? "LED:Root" : "LED:Ув");
-        if (btnPauseCam != null) btnPauseCam.setText(cameraPaused ? "▶ Пуск" : "⏸ Пауза");
+        if (btnZone != null) btnZone.setText(analyzer.isFullFrameMode() ? "Вся" : "Центр");
+        if (btnPowerMode != null) btnPowerMode.setText(powerMode.shortLabel);
+        if (btnRootLed != null) btnRootLed.setText(isUltraEco() ? "LED:Выкл" : (ledController.isRootSysfsEnabled() ? "LED:Root" : "LED:Ув"));
+        if (btnPauseCam != null) btnPauseCam.setText(cameraPaused ? "Пуск" : "Пауза");
         if (btnSyncSource != null) btnSyncSource.setText(workspaceConfig.syncSourceMode.label);
         if (clockView != null) clockView.setAnimationStyle(effectiveAnim);
 
@@ -2507,20 +2640,40 @@ public final class MainActivity extends Activity {
         boolean showPreview = powerMode.previewVisible && !scanBlocked;
         if (previewTexture != null) previewTexture.setVisibility(showPreview ? View.VISIBLE : View.GONE);
         if (reticleView != null) reticleView.setVisibility(showPreview ? View.VISIBLE : View.GONE);
-        if (sleepPlaceholderView != null) {
-            sleepPlaceholderView.setVisibility(showPreview ? View.GONE : View.VISIBLE);
-            if (workspaceConfig.syncSourceMode == WorkspaceConfig.SyncSourceMode.PC_MUSIC) sleepPlaceholderView.setText("🎵 ПК\nМУЗЫКА");
-            else if (workspaceConfig.syncSourceMode == WorkspaceConfig.SyncSourceMode.OPENRGB_BLE) sleepPlaceholderView.setText("🌈 NOLLIE\nOpenRGB");
-            else if (nightOn) sleepPlaceholderView.setText("НОЧЬ\nВЫКЛ");
-            else if (pcResumeHold) sleepPlaceholderView.setText("ЖДУ\nПК");
-            else sleepPlaceholderView.setText("КАМЕРА\nВЫКЛ");
+        if (scanMediaBackdrop != null) {
+            scanMediaBackdrop.setVisibility(showPreview ? View.GONE : View.VISIBLE);
+            scanMediaBackdrop.setAppearance(currentPalette.seed, workspaceConfig.scanAnimStyle, isUltraEco());
         }
         int resumeVis = (pcResumeHold && !nightOn) ? View.VISIBLE : View.GONE;
         if (btnPcResumed != null) btnPcResumed.setVisibility(resumeVis);
         if (btnHubPcResumed != null) btnHubPcResumed.setVisibility(resumeVis);
-        if (btnExpandDrawer != null) btnExpandDrawer.setText(drawerExpanded ? "✕ Свернуть кнопки  ▴" : "⊞ Все кнопки  ▾");
+        if (btnExpandDrawer != null) btnExpandDrawer.setText(drawerExpanded ? "Свернуть кнопки  ^" : "Все кнопки  v");
+        applyTopAndDrawerIcons();
         updateLiveToolsBadges(Calendar.getInstance());
         applyPaletteVisuals(currentPalette);
+    }
+
+    private void applyTopAndDrawerIcons() {
+        if (workspaceConfig == null) return;
+        Md3IconDrawer.IconStyle st = workspaceConfig.iconStyle;
+        int iw = Math.max(14, Math.min(36, Math.round(workspaceConfig.iconWidthDp * 0.62f)));
+        int ih = Math.max(14, Math.min(36, Math.round(workspaceConfig.iconHeightDp * 0.62f)));
+        Md3Palette p = getEffectivePalette(currentPalette);
+        setLeftIcon(btnTopAssistant, Md3IconDrawer.KEY_VOICE, st, p.onPrimaryContainer, iw, ih);
+        setLeftIcon(btnTopSettings, Md3IconDrawer.KEY_SETTINGS, st, p.onSecondaryContainer, iw, ih);
+        setLeftIcon(btnExit, Md3IconDrawer.KEY_EXIT, st, 0xFFFFB4AB, iw, ih);
+        setLeftIcon(btnCameraLens, Md3IconDrawer.KEY_CAMERA, st, p.onSurface, iw, ih);
+        setLeftIcon(btnPowerMode, Md3IconDrawer.KEY_POWER, st, p.onSurface, iw, ih);
+        setLeftIcon(btnNightMode, Md3IconDrawer.KEY_NIGHT, st, p.onSurface, iw, ih);
+        setLeftIcon(btnAlarms, Md3IconDrawer.KEY_ALARM, st, p.onSurface, iw, ih);
+        setLeftIcon(btnTimers, Md3IconDrawer.KEY_TIMER, st, p.onSurface, iw, ih);
+        setLeftIcon(btnBrightness, Md3IconDrawer.KEY_BRIGHTNESS, st, p.onSurface, iw, ih);
+    }
+
+    private void setLeftIcon(TextView tv, String key, Md3IconDrawer.IconStyle st, int color, int wDp, int hDp) {
+        if (tv == null) return;
+        tv.setCompoundDrawables(Md3IconDrawer.buildSizedDrawable(this, key, st, color, wDp, hDp), null, null, null);
+        tv.setCompoundDrawablePadding(dp(4));
     }
 
     private void toggleCameraLensInternal() {
@@ -2628,11 +2781,74 @@ public final class MainActivity extends Activity {
                 FeatureDialogs.showPrivateDnsDialog(MainActivity.this, dnsManager, MainActivity.this::pushPhoneConfigToPc);
             }
             @Override public void runCleanup() { runManualCleanup(true); }
+            @Override public void pickCustomFontFile() {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                try { startActivityForResult(i, REQ_PICK_FONT); } catch (Exception ignored) {}
+            }
+            @Override public void pickScanMediaFile(boolean videoOnly) {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType(videoOnly ? "video/*" : "image/*");
+                try { startActivityForResult(i, videoOnly ? REQ_PICK_MEDIA_VIDEO : REQ_PICK_MEDIA_IMG_GIF); } catch (Exception ignored) {}
+            }
+            @Override public void resetScanMediaToDefault() {
+                prefs.edit().putString("scan_media_type", ScanMediaBackdropView.ScanMediaType.BUILT_IN_ANIM.name())
+                        .putString("scan_media_path", "").apply();
+                if (scanMediaBackdrop != null) scanMediaBackdrop.reloadFromConfig(prefs);
+                syncToggleLabels();
+            }
+            @Override public String getScanMediaLabel() {
+                return ScanMediaBackdropView.ScanMediaType.fromName(prefs.getString("scan_media_type", "")).label;
+            }
+            @Override public String getCustomFontLabel() {
+                return prefs.getString("custom_font_name", "не выбран");
+            }
         });
     }
 
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        String name = resolveDisplayName(uri);
+        if (requestCode == REQ_PICK_FONT) {
+            if (FontManager.installCustomFontFromUri(this, prefs, uri, name)) {
+                workspaceConfig.fontPreset = FontManager.FontPreset.CUSTOM;
+                workspaceConfig.saveSettings();
+                applyPaletteVisuals(currentPalette);
+                if (statusLineView != null) statusLineView.setText("Шрифт загружен: " + name);
+            }
+        } else if (requestCode == REQ_PICK_MEDIA_IMG_GIF || requestCode == REQ_PICK_MEDIA_VIDEO) {
+            String mime = getContentResolver().getType(uri);
+            if (ScanMediaBackdropView.importMediaUri(this, prefs, uri, mime)) {
+                if (scanMediaBackdrop != null) scanMediaBackdrop.reloadFromConfig(prefs);
+                syncToggleLabels();
+                if (statusLineView != null) statusLineView.setText("Медиа для скана обновлено: " + name);
+            }
+        }
+    }
+
+    private String resolveDisplayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return c.getString(idx);
+            }
+        } catch (Exception ignored) {}
+        String s = uri.getLastPathSegment();
+        return s == null ? "file" : s;
+    }
+
     private void applyPowerModeVisualsAndSystem(boolean restartCamera) {
-        ExpressiveViews.AnimatedDigitView.setLowOverheadEffects(powerMode != SystemPowerManager.PowerMode.NORMAL);
+        ExpressiveViews.AnimatedDigitView.setDisableAllClockAnimations(isUltraEco());
+        if (workspacePager != null) workspacePager.setAnimationsDisabled(isUltraEco());
+        if (overlayVoiceOrb != null) overlayVoiceOrb.configureMotion(workspaceConfig.orbAnimStyle, isUltraEco());
+        if (isUltraEco() && ledController != null) {
+            ledController.turnOff();
+        }
         SystemPowerManager.applyWindowBrightness(getWindow(), getEffectiveBrightness());
         SystemPowerManager.applyRootPowerProfile(powerMode);
         restartSnowTicker();
@@ -2652,7 +2868,7 @@ public final class MainActivity extends Activity {
         boolean kiosk = bootPrefs.getBoolean("kiosk_isolation_enabled", true);
         SystemPowerManager.enterKioskIsolationAsync(this, powerMode.cpuMaxFreqKhz, kiosk, (stoppedCount, usedRoot) -> mainHandler.post(() -> {
             if (!usedRoot) {
-                cleanupInfoBanner = "⚠ Нужен Root в Magisk (тап сюда)";
+                cleanupInfoBanner = "Нужен Root в Magisk (тап сюда)";
             } else {
                 cleanupInfoBanner = (kiosk ? "Киоск-изоляция ON • очищено: " : "Очищено фоновых: ") + stoppedCount;
             }
@@ -2737,7 +2953,7 @@ public final class MainActivity extends Activity {
                 "Обычный — 1401MHz, скан 3с",
                 "Эко — AMOLED #000, яркость 14%, скан 3с",
                 "Самый оптимальный — 902MHz, скан 15с, без превью",
-                "Супер-Эко — AMOLED #000, яркость 6%"
+                "Ультра-Эконом — 333MHz, скан 20с, без анимаций, без LED и обводок"
         };
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
@@ -3018,7 +3234,8 @@ public final class MainActivity extends Activity {
             if (!manual && hasDetectedSample && localDiffPct <= 10.0) return;
 
             hasDetectedSample = true;
-            ledController.applyColor(r, g, b, manual);
+            if (!isUltraEco() && !isNightMutingCamera()) ledController.applyColor(r, g, b, manual);
+            else if (isUltraEco()) ledController.turnOff();
             bleStripController.setColor(r, g, b);
 
             double pcDiffPct = (lastPcSentR >= 0) ? calcColorDiffPercent(r, g, b, lastPcSentR, lastPcSentG, lastPcSentB) : 100.0;
@@ -3038,7 +3255,8 @@ public final class MainActivity extends Activity {
             lastSyncedR = r; lastSyncedG = g; lastSyncedB = b;
             lastPcSentR = r; lastPcSentG = g; lastPcSentB = b;
             hasDetectedSample = true; lastSampleStopped = false; lastSampleDelta = dist;
-            ledController.applyColor(r, g, b, manual);
+            if (!isUltraEco() && !isNightMutingCamera()) ledController.applyColor(r, g, b, manual);
+            else if (isUltraEco()) ledController.turnOff();
             bleStripController.setColor(r, g, b);
             pcSyncClient.sendColor(r, g, b, manual);
         }

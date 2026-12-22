@@ -240,7 +240,7 @@ public final class AlarmTimerManager {
     public synchronized String formatNextAlarmBadge(Calendar nowCal) {
         AlarmItem best = findNextAlarm(nowCal);
         if (best == null) return "";
-        return "⏰ " + best.formatTime();
+        return "Буд. " + best.formatTime();
     }
 
     public synchronized String formatActiveTimerBadge() {
@@ -253,7 +253,7 @@ public final class AlarmTimerManager {
             }
         }
         if (soonest == null) return "";
-        return "⏱ " + soonest.formatRemaining();
+        return "Тайм. " + soonest.formatRemaining();
     }
 
     public synchronized int countEnabledAlarms() {

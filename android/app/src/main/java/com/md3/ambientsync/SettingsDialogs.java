@@ -9,7 +9,6 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -19,10 +18,12 @@ import android.widget.TextView;
 import java.util.List;
 
 /**
- * Unified Settings hub for v2.1.8:
- * - Design selector (Material Design 3 Expressive vs Liquid Glass) + Winter Snow
- * - Sync Source switcher (Camera / PC Music / OpenRGB + Nollie + BLE without scanning)
- * - Clock & Screen Editor + Gemini AI & Private DNS quick settings
+ * Redesigned Material Design 3 Settings Hub for v2.2.0 (Zero Emojis!):
+ * - Tab 0: Дизайн, Стиль Иконок (MD3 / Nothing / iOS) + Размеры (ШxВ), Шрифт (.ttf/.otf + размер), Подложка часов
+ * - Tab 1: Анимации (по 3 анимации к каждому элементу + старое Размытие часов)
+ * - Tab 2: Скан / Медиа (GIF / Видео / Фото вместо "СКАН...") + Ультра-Эконом (20с, 333 МГц, без рамок)
+ * - Tab 3: Экраны и Столы (размеры иконок, векторные ключи, редактор)
+ * - Tab 4: ИИ, DNS, BLE (до 6 устр. с приоритетом) и Система
  */
 public final class SettingsDialogs {
     private SettingsDialogs() {}
@@ -61,29 +62,44 @@ public final class SettingsDialogs {
         void openVoiceSettings();
         void openDnsSettings();
         void runCleanup();
+        void pickCustomFontFile();
+        void pickScanMediaFile(boolean videoOnly);
+        void resetScanMediaToDefault();
+        String getScanMediaLabel();
+        String getCustomFontLabel();
     }
 
     public static void showMainSettingsDialog(final Activity act, final SettingsHost host) {
         final WorkspaceConfig ws = host.getWorkspaceConfig();
         final LinearLayout root = createContainer(act);
 
-        LinearLayout tabRow = new LinearLayout(act);
-        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout tabRow1 = new LinearLayout(act);
+        tabRow1.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        trLp.bottomMargin = dp(act, 10);
-        root.addView(tabRow, trLp);
+        trLp.bottomMargin = dp(act, 6);
+        root.addView(tabRow1, trLp);
 
-        final TextView tabLook = makeBtn(act, "🎨 Дизайн и Вид", true);
-        final TextView tabScreens = makeBtn(act, "📱 Экраны", false);
-        final TextView tabHardware = makeBtn(act, "⚙ Источник / ИИ", false);
-        LinearLayout.LayoutParams tLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tLp1.rightMargin = dp(act, 6);
-        LinearLayout.LayoutParams tLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tLp2.rightMargin = dp(act, 6);
-        tabRow.addView(tabLook, tLp1);
-        tabRow.addView(tabScreens, tLp2);
-        tabRow.addView(tabHardware, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView tabLook = makeBtn(act, "Вид / Шрифт", true);
+        final TextView tabAnim = makeBtn(act, "Анимации", false);
+        final TextView tabMedia = makeBtn(act, "Скан / Питание", false);
+        final TextView tabScreens = makeBtn(act, "Экраны", false);
+        final TextView tabAi = makeBtn(act, "BLE / ИИ / ПК", false);
+
+        LinearLayout.LayoutParams tLpGap = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tLpGap.rightMargin = dp(act, 5);
+        tabRow1.addView(tabLook, tLpGap);
+        tabRow1.addView(tabAnim, tLpGap);
+        tabRow1.addView(tabMedia, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout tabRow2 = new LinearLayout(act);
+        tabRow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tr2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tr2Lp.bottomMargin = dp(act, 10);
+        root.addView(tabRow2, tr2Lp);
+        tabRow2.addView(tabScreens, tLpGap);
+        tabRow2.addView(tabAi, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -91,7 +107,7 @@ public final class SettingsDialogs {
 
         final int[] activeTab = new int[]{0};
         final AlertDialog dialog = new AlertDialog.Builder(act)
-                .setTitle("⚙ Настройки MD3 Ambient Sync v2.1.8.5")
+                .setTitle("Настройки MD3 Ambient Sync v2.2")
                 .setView(wrapScroll(act, root))
                 .setPositiveButton("Готово", null)
                 .create();
@@ -99,34 +115,34 @@ public final class SettingsDialogs {
         final Runnable[] renderRef = new Runnable[1];
         renderRef[0] = () -> {
             styleBtn(act, tabLook, activeTab[0] == 0);
-            styleBtn(act, tabScreens, activeTab[0] == 1);
-            styleBtn(act, tabHardware, activeTab[0] == 2);
+            styleBtn(act, tabAnim, activeTab[0] == 1);
+            styleBtn(act, tabMedia, activeTab[0] == 2);
+            styleBtn(act, tabScreens, activeTab[0] == 3);
+            styleBtn(act, tabAi, activeTab[0] == 4);
             body.removeAllViews();
 
-            if (activeTab[0] == 0) {
-                buildAppearanceTab(act, host, ws, body, renderRef[0]);
-            } else if (activeTab[0] == 1) {
-                buildScreenEditorTab(act, host, ws, body, renderRef[0]);
-            } else {
-                buildHardwareTab(act, host, ws, body, dialog, renderRef[0]);
+            switch (activeTab[0]) {
+                case 0: buildAppearanceAndFontTab(act, host, ws, body, renderRef[0]); break;
+                case 1: buildAnimationsTab(act, host, ws, body, renderRef[0]); break;
+                case 2: buildMediaAndPowerTab(act, host, ws, body, renderRef[0]); break;
+                case 3: buildScreenEditorTab(act, host, ws, body, renderRef[0]); break;
+                default: buildHardwareAndAiTab(act, host, ws, body, dialog, renderRef[0]); break;
             }
         };
 
         tabLook.setOnClickListener(v -> { activeTab[0] = 0; renderRef[0].run(); });
-        tabScreens.setOnClickListener(v -> { activeTab[0] = 1; renderRef[0].run(); });
-        tabHardware.setOnClickListener(v -> { activeTab[0] = 2; renderRef[0].run(); });
+        tabAnim.setOnClickListener(v -> { activeTab[0] = 1; renderRef[0].run(); });
+        tabMedia.setOnClickListener(v -> { activeTab[0] = 2; renderRef[0].run(); });
+        tabScreens.setOnClickListener(v -> { activeTab[0] = 3; renderRef[0].run(); });
+        tabAi.setOnClickListener(v -> { activeTab[0] = 4; renderRef[0].run(); });
 
         renderRef[0].run();
         dialog.show();
     }
 
-    private static void buildAppearanceTab(
-            final Activity act,
-            final SettingsHost host,
-            final WorkspaceConfig ws,
-            LinearLayout body,
-            final Runnable rerender) {
-        body.addView(makeSectionTitle(act, "Выбор дизайна интерфейса (v2.1.8.5 ❄)"));
+    private static void buildAppearanceAndFontTab(
+            final Activity act, final SettingsHost host, final WorkspaceConfig ws, LinearLayout body, final Runnable rerender) {
+        body.addView(makeSectionTitle(act, "Тема интерфейса (MD3 & Liquid Glass)"));
         LinearLayout designRow = new LinearLayout(act);
         designRow.setOrientation(LinearLayout.HORIZONTAL);
         WorkspaceConfig.UiDesignStyle[] dStyles = WorkspaceConfig.UiDesignStyle.values();
@@ -145,144 +161,346 @@ public final class SettingsDialogs {
         }
         body.addView(designRow);
 
-        CheckBox chkSnow = makeCheck(act, "❄ Зимне-весёлый снегопад на фоне", ws.winterSnowEnabled);
-        chkSnow.setOnCheckedChangeListener((bv, chk) -> {
+        body.addView(makeMd3ToggleRow(act, ws, "Зимне-весёлый снегопад на фоне", ws.winterSnowEnabled, chk -> {
             ws.winterSnowEnabled = chk;
             ws.saveSettings();
             host.onVisualSettingsChanged();
-        });
-        body.addView(chkSnow);
+        }));
 
         final TextView glassLbl = makeSubText(act, "Прозрачность / блик стекла: " + ws.glassIntensityPct + "%");
         body.addView(glassLbl);
         SeekBar glassSeek = new SeekBar(act);
-        glassSeek.setMax(70); // 30..100%
+        glassSeek.setMax(70);
         glassSeek.setProgress(Math.max(0, ws.glassIntensityPct - 30));
         glassSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
                 ws.glassIntensityPct = 30 + p;
                 glassLbl.setText("Прозрачность / блик стекла: " + ws.glassIntensityPct + "%");
-                if (fromUser) {
-                    ws.saveSettings();
-                    host.onVisualSettingsChanged();
-                }
+                if (fromUser) { ws.saveSettings(); host.onVisualSettingsChanged(); }
             }
             @Override public void onStartTrackingTouch(SeekBar sb) {}
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
         body.addView(glassSeek);
 
-        body.addView(makeSectionTitle(act, "Анимация смены цифр часов"));
-        final ExpressiveViews.ClockAnimStyle[] cStyles = ExpressiveViews.ClockAnimStyle.values();
-        LinearLayout rowA = new LinearLayout(act);
-        rowA.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout rowB = new LinearLayout(act);
-        rowB.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < cStyles.length; i++) {
-            final ExpressiveViews.ClockAnimStyle s = cStyles[i];
-            boolean sel = host.getClockAnimStyle() == s;
-            TextView b = makeBtn(act, s.label, sel);
-            b.setOnClickListener(v -> {
-                host.setClockAnimStyle(s);
-                rerender.run();
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.rightMargin = dp(act, 5);
-            if (i < 3) rowA.addView(b, lp);
-            else rowB.addView(b, lp);
-        }
-        body.addView(rowA);
-        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rbLp.topMargin = dp(act, 6);
-        rbLp.bottomMargin = dp(act, 10);
-        body.addView(rowB, rbLp);
+        body.addView(makeSectionTitle(act, "Стиль иконок без эмодзи (3 набора)"));
+        LinearLayout iconStyleRow = new LinearLayout(act);
+        iconStyleRow.setOrientation(LinearLayout.HORIZONTAL);
+        Md3IconDrawer.IconStyle[] iStyles = Md3IconDrawer.IconStyle.values();
+        for (int i = 0; i < iStyles.length; i++) {
+            final Md3IconDrawer.IconStyle st = iStyles[i];
+            boolean sel = ws.iconStyle == st;
+            LinearLayout card = new LinearLayout(act);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER);
+            card.setPadding(dp(act, 6), dp(act, 8), dp(act, 6), dp(act, 8));
+            styleCardItem(act, card, sel);
 
-        body.addView(makeSectionTitle(act, "Подложка под часы на главном экране"));
-        CheckBox chkPlate = makeCheck(act, "Показывать подложку-плашку за часами", ws.clockPlateEnabled);
-        chkPlate.setOnCheckedChangeListener((bv, chk) -> {
-            ws.clockPlateEnabled = chk;
-            ws.saveSettings();
-            host.onVisualSettingsChanged();
-        });
-        body.addView(chkPlate);
+            Md3IconDrawer.AnimatedIconView preview = new Md3IconDrawer.AnimatedIconView(act);
+            preview.configure(Md3IconDrawer.KEY_SETTINGS, st, ws.iconAnimStyle, sel ? 0xFF7CEEFF : 0xFFE6E1E5, true);
+            card.addView(preview, new LinearLayout.LayoutParams(dp(act, 28), dp(act, 28)));
 
-        LinearLayout plateGrid1 = new LinearLayout(act);
-        plateGrid1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout plateGrid2 = new LinearLayout(act);
-        plateGrid2.setOrientation(LinearLayout.HORIZONTAL);
-        WorkspaceConfig.ClockPlateStyle[] pStyles = WorkspaceConfig.ClockPlateStyle.values();
-        for (int i = 0; i < pStyles.length; i++) {
-            final WorkspaceConfig.ClockPlateStyle ps = pStyles[i];
-            TextView b = makeBtn(act, ps.label, ws.clockPlateStyle == ps);
-            b.setOnClickListener(v -> {
-                ws.clockPlateStyle = ps;
-                ws.clockPlateEnabled = true;
+            TextView lbl = new TextView(act);
+            lbl.setText(st.label);
+            lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            lbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            lbl.setTextColor(sel ? 0xFFFFFFFF : 0xFFDAD4E2);
+            lbl.setGravity(Gravity.CENTER);
+            card.addView(lbl);
+
+            card.setOnClickListener(v -> {
+                ws.iconStyle = st;
                 ws.saveSettings();
                 host.onVisualSettingsChanged();
                 rerender.run();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i % 2 == 0) lp.rightMargin = dp(act, 6);
-            if (i < 2) plateGrid1.addView(b, lp);
-            else plateGrid2.addView(b, lp);
+            if (i < iStyles.length - 1) lp.rightMargin = dp(act, 6);
+            iconStyleRow.addView(card, lp);
         }
-        body.addView(plateGrid1);
-        LinearLayout.LayoutParams pg2Lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pg2Lp.topMargin = dp(act, 6);
-        pg2Lp.bottomMargin = dp(act, 8);
-        body.addView(plateGrid2, pg2Lp);
+        body.addView(iconStyleRow);
 
-        final TextView radiusLbl = makeSubText(act, "Скругление подложки: " + ws.clockPlateRadiusDp + "dp");
-        body.addView(radiusLbl);
-        SeekBar radSeek = new SeekBar(act);
-        radSeek.setMax(30);
-        radSeek.setProgress(Math.max(0, ws.clockPlateRadiusDp - 10));
-        radSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                ws.clockPlateRadiusDp = 10 + p;
-                radiusLbl.setText("Скругление подложки: " + ws.clockPlateRadiusDp + "dp");
-                if (fromUser) {
-                    ws.saveSettings();
-                    host.onVisualSettingsChanged();
-                }
+        body.addView(makeSectionTitle(act, "Размер иконок на рабочих столах"));
+        final TextView wLbl = makeSubText(act, "Ширина иконок: " + ws.iconWidthDp + " dp");
+        body.addView(wLbl);
+        SeekBar wSeek = new SeekBar(act);
+        wSeek.setMax(48); // 16..64
+        wSeek.setProgress(Math.max(0, ws.iconWidthDp - 16));
+        wSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                ws.iconWidthDp = 16 + p;
+                wLbl.setText("Ширина иконок: " + ws.iconWidthDp + " dp");
+                if (fromUser) { ws.saveSettings(); host.onWorkspacesChanged(); }
             }
             @Override public void onStartTrackingTouch(SeekBar sb) {}
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
-        body.addView(radSeek);
+        body.addView(wSeek);
 
-        body.addView(makeSectionTitle(act, "Анимация пролистывания рабочих столов (3 шт.)"));
-        WorkspaceConfig.SwipeAnimStyle[] swStyles = WorkspaceConfig.SwipeAnimStyle.values();
-        LinearLayout swRow = new LinearLayout(act);
-        swRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < swStyles.length; i++) {
-            final WorkspaceConfig.SwipeAnimStyle sa = swStyles[i];
-            TextView b = makeBtn(act, sa.label, ws.swipeAnimStyle == sa);
+        final TextView hLbl = makeSubText(act, "Длина (высота) иконок: " + ws.iconHeightDp + " dp");
+        body.addView(hLbl);
+        SeekBar hSeek = new SeekBar(act);
+        hSeek.setMax(48);
+        hSeek.setProgress(Math.max(0, ws.iconHeightDp - 16));
+        hSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                ws.iconHeightDp = 16 + p;
+                hLbl.setText("Длина (высота) иконок: " + ws.iconHeightDp + " dp");
+                if (fromUser) { ws.saveSettings(); host.onWorkspacesChanged(); }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        body.addView(hSeek);
+
+        body.addView(makeSectionTitle(act, "Шрифт, размер и загрузка .ttf / .otf"));
+        FontManager.FontPreset[] fonts = FontManager.FontPreset.values();
+        for (int row = 0; row < 2; row++) {
+            LinearLayout fRow = new LinearLayout(act);
+            fRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < 3; col++) {
+                int idx = row * 3 + col;
+                if (idx >= fonts.length) break;
+                final FontManager.FontPreset fp = fonts[idx];
+                TextView fb = makeBtn(act, fp.label, ws.fontPreset == fp);
+                fb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                fb.setOnClickListener(v -> {
+                    ws.fontPreset = fp;
+                    ws.saveSettings();
+                    host.onVisualSettingsChanged();
+                    rerender.run();
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (col < 2) lp.rightMargin = dp(act, 4);
+                fRow.addView(fb, lp);
+            }
+            LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rl.bottomMargin = dp(act, 5);
+            body.addView(fRow, rl);
+        }
+
+        TextView btnLoadFont = makeBtn(act, "Загрузить свой .ttf / .otf (" + host.getCustomFontLabel() + ")", false);
+        btnLoadFont.setOnClickListener(v -> host.pickCustomFontFile());
+        body.addView(btnLoadFont);
+
+        final TextView fSzLbl = makeSubText(act, "Масштаб шрифта: " + ws.fontSizeScalePct + "%");
+        fSzLbl.setPadding(0, dp(act, 6), 0, 0);
+        body.addView(fSzLbl);
+        SeekBar fSzSeek = new SeekBar(act);
+        fSzSeek.setMax(70); // 75% .. 145%
+        fSzSeek.setProgress(Math.max(0, ws.fontSizeScalePct - 75));
+        fSzSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                ws.fontSizeScalePct = 75 + p;
+                fSzLbl.setText("Масштаб шрифта: " + ws.fontSizeScalePct + "%");
+                if (fromUser) { ws.saveSettings(); host.onVisualSettingsChanged(); }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        body.addView(fSzSeek);
+
+        body.addView(makeSectionTitle(act, "Подложка под часы (перекраска в цвет скана)"));
+        body.addView(makeMd3ToggleRow(act, ws, "Показывать подложку-плашку за часами", ws.clockPlateEnabled, chk -> {
+            ws.clockPlateEnabled = chk;
+            ws.saveSettings();
+            host.onVisualSettingsChanged();
+        }));
+        body.addView(makeMd3ToggleRow(act, ws, "Перекрашивать подложку в отсканированный цвет", ws.clockPlateTintedByAmbient, chk -> {
+            ws.clockPlateTintedByAmbient = chk;
+            ws.saveSettings();
+            host.onVisualSettingsChanged();
+        }));
+
+        WorkspaceConfig.ClockPlateStyle[] pStyles = WorkspaceConfig.ClockPlateStyle.values();
+        for (int row = 0; row < 2; row++) {
+            LinearLayout pg = new LinearLayout(act);
+            pg.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < 2; col++) {
+                int idx = row * 2 + col;
+                final WorkspaceConfig.ClockPlateStyle ps = pStyles[idx];
+                TextView b = makeBtn(act, ps.label, ws.clockPlateStyle == ps);
+                b.setOnClickListener(v -> {
+                    ws.clockPlateStyle = ps;
+                    ws.clockPlateEnabled = true;
+                    ws.saveSettings();
+                    host.onVisualSettingsChanged();
+                    rerender.run();
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (col == 0) lp.rightMargin = dp(act, 6);
+                pg.addView(b, lp);
+            }
+            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            glp.bottomMargin = dp(act, 5);
+            body.addView(pg, glp);
+        }
+    }
+
+    private static void buildAnimationsTab(
+            final Activity act, final SettingsHost host, final WorkspaceConfig ws, LinearLayout body, final Runnable rerender) {
+        body.addView(makeSectionTitle(act, "1. Цифры часов (включая старое Размытие)"));
+        final ExpressiveViews.ClockAnimStyle[] cStyles = ExpressiveViews.ClockAnimStyle.values();
+        for (int row = 0; row < 2; row++) {
+            LinearLayout r = new LinearLayout(act);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < 3; col++) {
+                int idx = row * 3 + col;
+                if (idx >= cStyles.length) break;
+                final ExpressiveViews.ClockAnimStyle s = cStyles[idx];
+                TextView b = makeBtn(act, s.label, host.getClockAnimStyle() == s);
+                b.setOnClickListener(v -> { host.setClockAnimStyle(s); rerender.run(); });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (col < 2) lp.rightMargin = dp(act, 5);
+                r.addView(b, lp);
+            }
+            LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rl.bottomMargin = dp(act, 5);
+            body.addView(r, rl);
+        }
+
+        body.addView(makeSectionTitle(act, "2. Анимация подложки часов (3 шт.)"));
+        add3ChoiceRow(act, body,
+                new String[]{
+                        WorkspaceConfig.PlateAnimStyle.BREATHE.label,
+                        WorkspaceConfig.PlateAnimStyle.PARALLAX_SHIMMER.label,
+                        WorkspaceConfig.PlateAnimStyle.PULSE_GLOW.label
+                },
+                ws.plateAnimStyle.ordinal(),
+                idx -> { ws.plateAnimStyle = WorkspaceConfig.PlateAnimStyle.values()[idx]; ws.saveSettings(); host.onVisualSettingsChanged(); rerender.run(); });
+
+        body.addView(makeSectionTitle(act, "3. Перелистывание рабочих столов (3 шт.)"));
+        add3ChoiceRow(act, body,
+                new String[]{
+                        WorkspaceConfig.SwipeAnimStyle.SPRING_PARALLAX.label,
+                        WorkspaceConfig.SwipeAnimStyle.CUBE_3D.label,
+                        WorkspaceConfig.SwipeAnimStyle.FADE_ZOOM.label
+                },
+                ws.swipeAnimStyle.ordinal(),
+                idx -> { ws.swipeAnimStyle = WorkspaceConfig.SwipeAnimStyle.values()[idx]; ws.saveSettings(); host.onVisualSettingsChanged(); rerender.run(); });
+
+        body.addView(makeSectionTitle(act, "4. Окно скана и фонового медиа (3 шт.)"));
+        add3ChoiceRow(act, body,
+                new String[]{
+                        WorkspaceConfig.ScanAnimStyle.KEN_BURNS.label,
+                        WorkspaceConfig.ScanAnimStyle.FLOAT_ORBIT.label,
+                        WorkspaceConfig.ScanAnimStyle.PRISM_SHIFT.label
+                },
+                ws.scanAnimStyle.ordinal(),
+                idx -> { ws.scanAnimStyle = WorkspaceConfig.ScanAnimStyle.values()[idx]; ws.saveSettings(); host.onVisualSettingsChanged(); rerender.run(); });
+
+        body.addView(makeSectionTitle(act, "5. Живые иконки (3 шт.)"));
+        add3ChoiceRow(act, body,
+                new String[]{
+                        WorkspaceConfig.IconAnimStyle.LIVE_PULSE.label,
+                        WorkspaceConfig.IconAnimStyle.SPRING_POP.label,
+                        WorkspaceConfig.IconAnimStyle.ROTATE_GLOW.label
+                },
+                ws.iconAnimStyle.ordinal(),
+                idx -> { ws.iconAnimStyle = WorkspaceConfig.IconAnimStyle.values()[idx]; ws.saveSettings(); host.onVisualSettingsChanged(); rerender.run(); });
+
+        body.addView(makeSectionTitle(act, "6. Живые переключатели MD3 (3 шт.)"));
+        add3ChoiceRow(act, body,
+                new String[]{
+                        WorkspaceConfig.SwitchAnimStyle.MORPH_PILL.label,
+                        WorkspaceConfig.SwitchAnimStyle.SPRING_OVERSHOOT.label,
+                        WorkspaceConfig.SwitchAnimStyle.GLIDE_FADE.label
+                },
+                ws.switchAnimStyle.ordinal(),
+                idx -> { ws.switchAnimStyle = WorkspaceConfig.SwitchAnimStyle.values()[idx]; ws.saveSettings(); host.onVisualSettingsChanged(); rerender.run(); });
+
+        body.addView(makeSectionTitle(act, "7. Голосовой орб Gemini AI (3 шт.)"));
+        add3ChoiceRow(act, body,
+                new String[]{
+                        WorkspaceConfig.OrbAnimStyle.WAVE_SPECTRUM.label,
+                        WorkspaceConfig.OrbAnimStyle.ORBIT_RINGS.label,
+                        WorkspaceConfig.OrbAnimStyle.CRYSTAL_CORE.label
+                },
+                ws.orbAnimStyle.ordinal(),
+                idx -> { ws.orbAnimStyle = WorkspaceConfig.OrbAnimStyle.values()[idx]; ws.saveSettings(); host.onVisualSettingsChanged(); rerender.run(); });
+    }
+
+    private static void buildMediaAndPowerTab(
+            final Activity act, final SettingsHost host, final WorkspaceConfig ws, LinearLayout body, final Runnable rerender) {
+        body.addView(makeSectionTitle(act, "Окно скана: GIF / Анимация / Видео / Фото"));
+        body.addView(makeSubText(act, "Заменяет текст ожидания на ваш медиафайл: " + host.getScanMediaLabel()));
+
+        LinearLayout mRow = new LinearLayout(act);
+        mRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mrLp.topMargin = dp(act, 6);
+        body.addView(mRow, mrLp);
+
+        TextView btnImgGif = makeBtn(act, "Фото / GIF", true);
+        TextView btnVideo = makeBtn(act, "Видео", true);
+        TextView btnReset = makeBtn(act, "Анимация MD3", false);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bLp.rightMargin = dp(act, 5);
+        mRow.addView(btnImgGif, bLp);
+        mRow.addView(btnVideo, bLp);
+        mRow.addView(btnReset, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        btnImgGif.setOnClickListener(v -> host.pickScanMediaFile(false));
+        btnVideo.setOnClickListener(v -> host.pickScanMediaFile(true));
+        btnReset.setOnClickListener(v -> { host.resetScanMediaToDefault(); rerender.run(); });
+
+        body.addView(makeSectionTitle(act, "Режим питания и процессор (Ультра-Эконом: 20с, 333 МГц, без LED и рамок)"));
+        SystemPowerManager.PowerMode[] modes = SystemPowerManager.PowerMode.values();
+        LinearLayout pRow = new LinearLayout(act);
+        pRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < modes.length; i++) {
+            final SystemPowerManager.PowerMode pm = modes[i];
+            TextView b = makeBtn(act, pm.shortLabel, host.getPowerMode() == pm);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < swStyles.length - 1) lp.rightMargin = dp(act, 5);
+            if (i < modes.length - 1) lp.rightMargin = dp(act, 4);
+            b.setOnClickListener(v -> { host.setPowerMode(pm); rerender.run(); });
+            pRow.addView(b, lp);
+        }
+        body.addView(pRow);
+
+        body.addView(makeSectionTitle(act, "Источник синхронизации и камера"));
+        for (final WorkspaceConfig.SyncSourceMode sm : WorkspaceConfig.SyncSourceMode.values()) {
+            TextView b = makeBtn(act, sm.label, ws.syncSourceMode == sm);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(act, 5);
             b.setOnClickListener(v -> {
-                ws.swipeAnimStyle = sa;
+                ws.syncSourceMode = sm;
                 ws.saveSettings();
-                host.onVisualSettingsChanged();
+                host.onSyncSourceChanged();
                 rerender.run();
             });
-            swRow.addView(b, lp);
+            body.addView(b, lp);
         }
-        body.addView(swRow);
+
+        LinearLayout camRow = new LinearLayout(act);
+        camRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        crLp.topMargin = dp(act, 4);
+        body.addView(camRow, crLp);
+
+        TextView bCam = makeBtn(act, host.isFrontCamera() ? "Кам: Фронт" : "Кам: Тыл", false);
+        TextView bWb = makeBtn(act, host.isFixedWb() ? "ББ: Фикс" : "ББ: Авто", host.isFixedWb());
+        TextView bZone = makeBtn(act, host.isFullFrameZone() ? "Зона: Вся" : "Зона: Центр", host.isFullFrameZone());
+        TextView bLed = makeBtn(act, host.isRootLed() ? "LED: Root" : "LED: Ув", host.isRootLed());
+        addRow4(act, camRow, bCam, bWb, bZone, bLed);
+
+        bCam.setOnClickListener(v -> { host.toggleCameraLens(); rerender.run(); });
+        bWb.setOnClickListener(v -> { host.toggleWb(); rerender.run(); });
+        bZone.setOnClickListener(v -> { host.toggleZone(); rerender.run(); });
+        bLed.setOnClickListener(v -> { host.toggleRootLed(); rerender.run(); });
     }
 
     private static void buildScreenEditorTab(
-            final Activity act,
-            final SettingsHost host,
-            final WorkspaceConfig ws,
-            LinearLayout body,
-            final Runnable rerender) {
+            final Activity act, final SettingsHost host, final WorkspaceConfig ws, LinearLayout body, final Runnable rerender) {
         body.addView(makeSubText(act,
-                "Настраивайте порядок и содержимое экранов (код-экраны можно также создавать и пушить прямо с ПК!)."));
+                "Настраивайте рабочие столы, векторные иконки (без эмодзи) и индивидуальные размеры."));
 
         List<WorkspaceConfig.WorkspacePage> pages = ws.getAllPages();
         for (int i = 0; i < pages.size(); i++) {
@@ -303,35 +521,32 @@ public final class SettingsDialogs {
             top.setGravity(Gravity.CENTER_VERTICAL);
             card.addView(top);
 
+            Md3IconDrawer.AnimatedIconView iv = new Md3IconDrawer.AnimatedIconView(act);
+            iv.configure(page.icon, ws.iconStyle, ws.iconAnimStyle, page.enabled ? 0xFF7CEEFF : 0xFF9AA3B2, true);
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(act, 22), dp(act, 22));
+            ivLp.rightMargin = dp(act, 8);
+            top.addView(iv, ivLp);
+
             TextView tvTitle = new TextView(act);
-            tvTitle.setText(page.icon + " " + (idx + 1) + ". " + page.title
-                    + (page.enabled ? "" : " (скрыт)"));
+            tvTitle.setText((idx + 1) + ". " + page.title + (page.enabled ? "" : " (скрыт)"));
             tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             tvTitle.setTextColor(0xFFFFFFFF);
             tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
             top.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView upBtn = makeSmallBtn(act, "▲", false);
-            TextView dnBtn = makeSmallBtn(act, "▼", false);
-            TextView edBtn = makeSmallBtn(act, "✏", false);
+            TextView upBtn = makeSmallBtn(act, "Up", false);
+            TextView dnBtn = makeSmallBtn(act, "Dn", false);
+            TextView edBtn = makeSmallBtn(act, "Изм.", false);
             top.addView(upBtn);
             top.addView(dnBtn);
             top.addView(edBtn);
 
-            upBtn.setOnClickListener(v -> {
-                ws.movePage(idx, -1);
-                host.onWorkspacesChanged();
-                rerender.run();
-            });
-            dnBtn.setOnClickListener(v -> {
-                ws.movePage(idx, 1);
-                host.onWorkspacesChanged();
-                rerender.run();
-            });
+            upBtn.setOnClickListener(v -> { ws.movePage(idx, -1); host.onWorkspacesChanged(); rerender.run(); });
+            dnBtn.setOnClickListener(v -> { ws.movePage(idx, 1); host.onWorkspacesChanged(); rerender.run(); });
             edBtn.setOnClickListener(v -> showEditPageDialog(act, host, ws, page, rerender));
 
             if (!page.locked) {
-                TextView visBtn = makeSmallBtn(act, page.enabled ? "👁" : "🚫", page.enabled);
+                TextView visBtn = makeSmallBtn(act, page.enabled ? "Вид." : "Скр.", page.enabled);
                 visBtn.setOnClickListener(v -> {
                     page.enabled = !page.enabled;
                     ws.savePages();
@@ -340,20 +555,15 @@ public final class SettingsDialogs {
                 });
                 top.addView(visBtn);
 
-                TextView delBtn = makeSmallBtn(act, "✕", false);
-                delBtn.setOnClickListener(v -> {
-                    ws.removePage(idx);
-                    host.onWorkspacesChanged();
-                    rerender.run();
-                });
+                TextView delBtn = makeSmallBtn(act, "X", false);
+                delBtn.setOnClickListener(v -> { ws.removePage(idx); host.onWorkspacesChanged(); rerender.run(); });
                 top.addView(delBtn);
             }
 
-            String desc = page.type.defaultTitle
-                    + (page.type == WorkspaceConfig.ScreenType.WEATHER
-                            ? " • Город: " + host.getWeatherController().getCityName()
-                            : (page.noteText.isEmpty() ? "" : " • " + page.noteText));
-            card.addView(makeSubText(act, desc));
+            String sizeMeta = (page.iconWidthDp > 0 && page.iconHeightDp > 0)
+                    ? (" • иконка " + page.iconWidthDp + "x" + page.iconHeightDp + "dp")
+                    : "";
+            card.addView(makeSubText(act, page.type.defaultTitle + sizeMeta));
         }
 
         LinearLayout bottomRow = new LinearLayout(act);
@@ -369,231 +579,137 @@ public final class SettingsDialogs {
         btnAdd.setOnClickListener(v -> showAddPageDialog(act, host, ws, rerender));
         bottomRow.addView(btnAdd, aLp);
 
-        TextView btnReset = makeBtn(act, "↺ Сбросить", false);
-        btnReset.setOnClickListener(v -> {
-            ws.resetDefaults();
-            host.onWorkspacesChanged();
-            rerender.run();
-        });
+        TextView btnReset = makeBtn(act, "Сбросить столы", false);
+        btnReset.setOnClickListener(v -> { ws.resetDefaults(); host.onWorkspacesChanged(); rerender.run(); });
         bottomRow.addView(btnReset, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     }
 
-    private static void buildHardwareTab(
-            final Activity act,
-            final SettingsHost host,
-            final WorkspaceConfig ws,
-            LinearLayout body,
-            final AlertDialog parentDialog,
-            final Runnable rerender) {
-        body.addView(makeSectionTitle(act, "Источник синхронизации подсветки (или откл. скана):"));
-        WorkspaceConfig.SyncSourceMode[] sModes = WorkspaceConfig.SyncSourceMode.values();
-        for (final WorkspaceConfig.SyncSourceMode sm : sModes) {
-            TextView b = makeBtn(act, sm.label, ws.syncSourceMode == sm);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.bottomMargin = dp(act, 5);
-            b.setOnClickListener(v -> {
-                ws.syncSourceMode = sm;
-                ws.saveSettings();
-                host.onSyncSourceChanged();
-                rerender.run();
-            });
-            body.addView(b, lp);
-        }
-
-        body.addView(makeSectionTitle(act, "Gemini AI (модели API) & Частный DNS (xbox-dns.ru)"));
+    private static void buildHardwareAndAiTab(
+            final Activity act, final SettingsHost host, final WorkspaceConfig ws, LinearLayout body,
+            final AlertDialog parentDialog, final Runnable rerender) {
+        body.addView(makeSectionTitle(act, "Модули Gemini AI, Частный DNS и 6x BLE"));
         LinearLayout aiRow = new LinearLayout(act);
         aiRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView bVoice = makeBtn(act, "🎙 Gemini & Модели", true);
-        TextView bDns = makeBtn(act, "🌐 Частный DNS", true);
+        TextView bVoice = makeBtn(act, "Gemini AI", true);
+        TextView bDns = makeBtn(act, "Частный DNS", true);
+        TextView bBle = makeBtn(act, "BLE (до 6)", true);
         LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         l1.rightMargin = dp(act, 6);
         aiRow.addView(bVoice, l1);
-        aiRow.addView(bDns, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        aiRow.addView(bDns, l1);
+        aiRow.addView(bBle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         body.addView(aiRow);
 
         bVoice.setOnClickListener(v -> { parentDialog.dismiss(); host.openVoiceSettings(); });
         bDns.setOnClickListener(v -> { parentDialog.dismiss(); host.openDnsSettings(); });
+        bBle.setOnClickListener(v -> { parentDialog.dismiss(); host.openBlePicker(); });
 
-        body.addView(makeSectionTitle(act, "Питание и камера"));
-        LinearLayout row1 = new LinearLayout(act);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        SystemPowerManager.PowerMode[] modes = SystemPowerManager.PowerMode.values();
-        for (int i = 0; i < modes.length; i++) {
-            final SystemPowerManager.PowerMode pm = modes[i];
-            TextView b = makeBtn(act, pm.shortLabel, host.getPowerMode() == pm);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < modes.length - 1) lp.rightMargin = dp(act, 4);
-            b.setOnClickListener(v -> {
-                host.setPowerMode(pm);
-                rerender.run();
-            });
-            row1.addView(b, lp);
-        }
-        body.addView(row1);
+        body.addView(makeSectionTitle(act, "Изоляция и экран"));
+        body.addView(makeMd3ToggleRow(act, ws, "Автозапуск + очистка при старте телефона", host.isBootAutostart(), host::setBootAutostart));
+        body.addView(makeMd3ToggleRow(act, ws, "Киоск-изоляция (скрыть SystemUI и экран блокировки)", host.isKioskIsolation(), host::setKioskIsolation));
+        body.addView(makeMd3ToggleRow(act, ws, "Защита AMOLED (плавный сдвиг пикселей)", ws.burnInShiftEnabled, c -> {
+            ws.burnInShiftEnabled = c; ws.saveSettings();
+        }));
+        body.addView(makeMd3ToggleRow(act, ws, "Автосворачивать панель кнопок через 15с", ws.autoCollapseDrawer, c -> {
+            ws.autoCollapseDrawer = c; ws.saveSettings();
+        }));
+        body.addView(makeMd3ToggleRow(act, ws, "Приглушать рамки карточек", ws.theaterDimClockOnly, c -> {
+            ws.theaterDimClockOnly = c; ws.saveSettings(); host.onVisualSettingsChanged();
+        }));
 
-        LinearLayout row2 = new LinearLayout(act);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        r2Lp.topMargin = dp(act, 8);
-        body.addView(row2, r2Lp);
-
-        TextView bCam = makeBtn(act, host.isFrontCamera() ? "Кам: Фронт" : "Кам: Тыл", false);
-        TextView bWb = makeBtn(act, host.isFixedWb() ? "ББ: Фикс" : "ББ: Авто", host.isFixedWb());
-        TextView bZone = makeBtn(act, host.isFullFrameZone() ? "Зона: Вся" : "Зона: Центр", host.isFullFrameZone());
-        TextView bLed = makeBtn(act, host.isRootLed() ? "LED: Root" : "LED: Ув", host.isRootLed());
-        addRow4(act, row2, bCam, bWb, bZone, bLed);
-
-        bCam.setOnClickListener(v -> { host.toggleCameraLens(); rerender.run(); });
-        bWb.setOnClickListener(v -> { host.toggleWb(); rerender.run(); });
-        bZone.setOnClickListener(v -> { host.toggleZone(); rerender.run(); });
-        bLed.setOnClickListener(v -> { host.toggleRootLed(); rerender.run(); });
-
-        body.addView(makeSectionTitle(act, "Доп. параметры экрана и комфорта"));
-        CheckBox chkBoot = makeCheck(act, "Автозапуск при старте телефона + очистка фона", host.isBootAutostart());
-        chkBoot.setOnCheckedChangeListener((bv, c) -> host.setBootAutostart(c));
-        body.addView(chkBoot);
-
-        CheckBox chkKiosk = makeCheck(act, "🛡 Киоск-изоляция (скрыть SystemUI, блок. экран и мусор до Выхода)", host.isKioskIsolation());
-        chkKiosk.setOnCheckedChangeListener((bv, c) -> host.setKioskIsolation(c));
-        body.addView(chkKiosk);
-
-        CheckBox chkBurn = makeCheck(act, "Защита AMOLED (плавный микро-сдвиг пикселей)", ws.burnInShiftEnabled);
-        chkBurn.setOnCheckedChangeListener((bv, c) -> {
-            ws.burnInShiftEnabled = c;
-            ws.saveSettings();
-        });
-        body.addView(chkBurn);
-
-        CheckBox chkAutoDrawer = makeCheck(act, "Автосворачивать выдвижные кнопки через 15с", ws.autoCollapseDrawer);
-        chkAutoDrawer.setOnCheckedChangeListener((bv, c) -> {
-            ws.autoCollapseDrawer = c;
-            ws.saveSettings();
-        });
-        body.addView(chkAutoDrawer);
-
-        CheckBox chkTheater = makeCheck(act, "Приглушать рамки карточек (фокус на цифрах)", ws.theaterDimClockOnly);
-        chkTheater.setOnCheckedChangeListener((bv, c) -> {
-            ws.theaterDimClockOnly = c;
-            ws.saveSettings();
-            host.onVisualSettingsChanged();
-        });
-        body.addView(chkTheater);
-
-        body.addView(makeSectionTitle(act, "Быстрый доступ к модулям"));
         LinearLayout qRow = new LinearLayout(act);
         qRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView bBle = makeBtn(act, "📡 Лента BLE", false);
-        TextView bPc = makeBtn(act, "🖥 ПК IP", false);
-        TextView bNight = makeBtn(act, "🌙 Ночь", false);
-        TextView bClean = makeBtn(act, "🧹 ОЗУ", false);
-        addRow4(act, qRow, bBle, bPc, bNight, bClean);
-        body.addView(qRow);
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qLp.topMargin = dp(act, 8);
+        body.addView(qRow, qLp);
+        TextView bPc = makeBtn(act, "ПК IP / Wi-Fi", false);
+        TextView bNight = makeBtn(act, "Ночной режим", false);
+        TextView bBright = makeBtn(act, "Яркость", false);
+        TextView bClean = makeBtn(act, "Очистка ОЗУ", false);
+        addRow4(act, qRow, bPc, bNight, bBright, bClean);
 
-        bBle.setOnClickListener(v -> { parentDialog.dismiss(); host.openBlePicker(); });
         bPc.setOnClickListener(v -> { parentDialog.dismiss(); host.openPcIp(); });
         bNight.setOnClickListener(v -> { parentDialog.dismiss(); host.openNightMode(); });
+        bBright.setOnClickListener(v -> { parentDialog.dismiss(); host.openBrightness(); });
         bClean.setOnClickListener(v -> host.runCleanup());
-
-        if (host.isPcResumeHold()) {
-            TextView bPcOn = makeBtn(act, "▶ Компьютер снова включен (возобновить скан)", true);
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            pLp.topMargin = dp(act, 8);
-            bPcOn.setOnClickListener(v -> {
-                host.triggerPcResumed();
-                rerender.run();
-            });
-            body.addView(bPcOn, pLp);
-        }
     }
 
     private static void showEditPageDialog(
-            final Activity act,
-            final SettingsHost host,
-            final WorkspaceConfig ws,
-            final WorkspaceConfig.WorkspacePage page,
-            final Runnable rerender) {
+            final Activity act, final SettingsHost host, final WorkspaceConfig ws,
+            final WorkspaceConfig.WorkspacePage page, final Runnable rerender) {
         LinearLayout box = createContainer(act);
 
         final EditText etTitle = new EditText(act);
         etTitle.setHint("Название экрана");
         etTitle.setTextColor(0xFFFFFFFF);
-        etTitle.setHintTextColor(0x88CAC4D0);
         etTitle.setText(page.title);
         box.addView(etTitle);
 
         final EditText etNote = new EditText(act);
-        etNote.setHint("Подпись / заметка на экране");
+        etNote.setHint("Подпись / заметка");
         etNote.setTextColor(0xFFFFFFFF);
-        etNote.setHintTextColor(0x88CAC4D0);
         etNote.setText(page.noteText);
         box.addView(etNote);
 
-        final EditText etCode = new EditText(act);
-        if (page.type == WorkspaceConfig.ScreenType.CODE_WIDGET) {
-            etCode.setHint("HTML / CSS / JS код");
-            etCode.setTextColor(0xFFFFFFFF);
-            etCode.setText(page.htmlCode);
-            box.addView(etCode);
-        }
-
-        final String[] chosenIcon = new String[]{page.icon};
+        final String[] chosenKey = new String[]{Md3IconDrawer.normalizeIconKey(page.icon)};
+        final String[] keys = Md3IconDrawer.selectableKeys();
         LinearLayout iconRow = new LinearLayout(act);
         iconRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] icons = new String[]{"🕒", "🌤", "🎙", "🎛", "⚡", "❄", "🎵", "🧩"};
-        final TextView[] iconBtns = new TextView[icons.length];
-        for (int i = 0; i < icons.length; i++) {
-            final String ic = icons[i];
-            TextView ib = makeSmallBtn(act, ic, ic.equals(chosenIcon[0]));
-            iconBtns[i] = ib;
-            ib.setOnClickListener(v -> {
-                chosenIcon[0] = ic;
-                for (int k = 0; k < icons.length; k++) {
-                    styleBtn(act, iconBtns[k], icons[k].equals(ic));
-                }
+        final TextView[] keyBtns = new TextView[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            final String k = keys[i];
+            TextView kb = makeSmallBtn(act, Md3IconDrawer.labelForKey(k), k.equals(chosenKey[0]));
+            kb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+            keyBtns[i] = kb;
+            kb.setOnClickListener(v -> {
+                chosenKey[0] = k;
+                for (int m = 0; m < keys.length; m++) styleBtn(act, keyBtns[m], keys[m].equals(k));
             });
-            iconRow.addView(ib, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            iconRow.addView(kb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         box.addView(iconRow);
 
-        final CheckBox chkMiniClock = new CheckBox(act);
-        chkMiniClock.setText("Показывать мини-часы на экране");
-        chkMiniClock.setChecked(page.showMiniClock);
-        box.addView(chkMiniClock);
+        final int[] pw = new int[]{page.iconWidthDp};
+        final int[] ph = new int[]{page.iconHeightDp};
+        final TextView wLbl = makeSubText(act, "Ширина иконки экрана: " + (pw[0] == 0 ? "Глобально" : pw[0] + "dp"));
+        box.addView(wLbl);
+        SeekBar wSeek = new SeekBar(act);
+        wSeek.setMax(56);
+        wSeek.setProgress(pw[0]);
+        wSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean u) {
+                pw[0] = p; wLbl.setText("Ширина иконки экрана: " + (p < 16 ? "Глобально" : p + "dp"));
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        box.addView(wSeek);
 
-        final CheckBox chkPalette = new CheckBox(act);
-        chkPalette.setText("Показывать быструю палитру цветов света");
-        chkPalette.setChecked(page.showQuickPalette);
-        box.addView(chkPalette);
-
-        if (page.type == WorkspaceConfig.ScreenType.WEATHER) {
-            TextView bCity = makeBtn(act, "📍 Выбрать город: " + host.getWeatherController().getCityName(), true);
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cLp.topMargin = dp(act, 8);
-            bCity.setOnClickListener(v -> showCityPickerDialog(act, host.getWeatherController(), () -> {
-                host.onWeatherCityPicked();
-                bCity.setText("📍 Выбрать город: " + host.getWeatherController().getCityName());
-                rerender.run();
-            }));
-            box.addView(bCity, cLp);
-        }
+        final TextView hLbl = makeSubText(act, "Высота иконки экрана: " + (ph[0] == 0 ? "Глобально" : ph[0] + "dp"));
+        box.addView(hLbl);
+        SeekBar hSeek = new SeekBar(act);
+        hSeek.setMax(56);
+        hSeek.setProgress(ph[0]);
+        hSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean u) {
+                ph[0] = p; hLbl.setText("Высота иконки экрана: " + (p < 16 ? "Глобально" : p + "dp"));
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        box.addView(hSeek);
 
         new AlertDialog.Builder(act)
-                .setTitle("Редактировать экран")
+                .setTitle("Настроить экран")
                 .setView(wrapScroll(act, box))
                 .setPositiveButton("Сохранить", (d, w) -> {
                     String t = etTitle.getText().toString().trim();
                     if (!t.isEmpty()) page.title = t;
                     page.noteText = etNote.getText().toString().trim();
-                    if (page.type == WorkspaceConfig.ScreenType.CODE_WIDGET) {
-                        page.htmlCode = etCode.getText().toString();
-                    }
-                    page.icon = chosenIcon[0];
-                    page.showMiniClock = chkMiniClock.isChecked();
-                    page.showQuickPalette = chkPalette.isChecked();
+                    page.icon = chosenKey[0];
+                    page.iconWidthDp = pw[0] < 16 ? 0 : pw[0];
+                    page.iconHeightDp = ph[0] < 16 ? 0 : ph[0];
                     ws.savePages();
                     host.onWorkspacesChanged();
                     rerender.run();
@@ -603,10 +719,7 @@ public final class SettingsDialogs {
     }
 
     private static void showAddPageDialog(
-            final Activity act,
-            final SettingsHost host,
-            final WorkspaceConfig ws,
-            final Runnable rerender) {
+            final Activity act, final SettingsHost host, final WorkspaceConfig ws, final Runnable rerender) {
         LinearLayout box = createContainer(act);
         final WorkspaceConfig.ScreenType[] types = new WorkspaceConfig.ScreenType[]{
                 WorkspaceConfig.ScreenType.CUSTOM_BOARD,
@@ -617,53 +730,29 @@ public final class SettingsDialogs {
                 WorkspaceConfig.ScreenType.CONTROLS_HUB
         };
         final int[] picked = new int[]{0};
-
-        box.addView(makeSubText(act, "Тип нового экрана:"));
-        final TextView[] typeBtns = new TextView[types.length];
+        final TextView[] btns = new TextView[types.length];
         for (int i = 0; i < types.length; i++) {
             final int k = i;
-            TextView b = makeBtn(act, types[i].defaultIcon + " " + types[i].defaultTitle, i == 0);
-            typeBtns[i] = b;
+            TextView b = makeBtn(act, types[i].defaultTitle, i == 0);
+            btns[i] = b;
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(act, 5);
             b.setOnClickListener(v -> {
                 picked[0] = k;
-                for (int j = 0; j < types.length; j++) {
-                    styleBtn(act, typeBtns[j], j == k);
-                }
+                for (int j = 0; j < types.length; j++) styleBtn(act, btns[j], j == k);
             });
             box.addView(b, lp);
         }
-
         final EditText etTitle = new EditText(act);
-        etTitle.setHint("Название (необязательно)");
+        etTitle.setHint("Название");
         box.addView(etTitle);
 
-        final EditText etNote = new EditText(act);
-        etNote.setHint("Заметка / описание для экрана");
-        box.addView(etNote);
-
-        final CheckBox chkClock = new CheckBox(act);
-        chkClock.setText("Мини-часы сверху на карточке");
-        chkClock.setChecked(true);
-        box.addView(chkClock);
-
-        final CheckBox chkPal = new CheckBox(act);
-        chkPal.setText("Кнопки быстрого цвета подсветки");
-        chkPal.setChecked(true);
-        box.addView(chkPal);
-
         new AlertDialog.Builder(act)
-                .setTitle("Новый экран рабочего стола")
+                .setTitle("Новый рабочий стол")
                 .setView(wrapScroll(act, box))
                 .setPositiveButton("Добавить", (d, w) -> {
-                    ws.addCustomPage(
-                            types[picked[0]],
-                            etTitle.getText().toString(),
-                            etNote.getText().toString(),
-                            chkClock.isChecked(),
-                            chkPal.isChecked());
+                    ws.addCustomPage(types[picked[0]], etTitle.getText().toString(), "", true, true);
                     host.onWorkspacesChanged();
                     rerender.run();
                 })
@@ -672,25 +761,22 @@ public final class SettingsDialogs {
     }
 
     public static void showCityPickerDialog(
-            final Activity act,
-            final WeatherController weather,
-            final Runnable onSelected) {
+            final Activity act, final WeatherController weather, final Runnable onSelected) {
         LinearLayout root = createContainer(act);
-
         LinearLayout searchRow = new LinearLayout(act);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         root.addView(searchRow);
 
         final EditText etSearch = new EditText(act);
-        etSearch.setHint("Введите город или посёлок (напр. Казань)");
+        etSearch.setHint("Введите город (напр. Казань)");
         etSearch.setTextColor(0xFFFFFFFF);
         etSearch.setHintTextColor(0x88CAC4D0);
         etSearch.setInputType(InputType.TYPE_CLASS_TEXT);
         etSearch.setSingleLine(true);
         searchRow.addView(etSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnSearch = makeBtn(act, "🔍 Найти", true);
+        TextView btnSearch = makeBtn(act, "Найти", true);
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sbLp.leftMargin = dp(act, 6);
@@ -700,53 +786,85 @@ public final class SettingsDialogs {
         statusTxt.setPadding(0, dp(act, 6), 0, dp(act, 6));
         root.addView(statusTxt);
 
-        final LinearLayout listContainer = new LinearLayout(act);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        root.addView(listContainer);
+        final LinearLayout listBox = new LinearLayout(act);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        root.addView(listBox);
 
-        final AlertDialog dialog = new AlertDialog.Builder(act)
-                .setTitle("Выбор населённого пункта")
+        final AlertDialog dlg = new AlertDialog.Builder(act)
+                .setTitle("Город для погоды")
                 .setView(wrapScroll(act, root))
                 .setNegativeButton("Закрыть", null)
                 .create();
 
-        final Runnable[] doSearch = new Runnable[1];
-        doSearch[0] = () -> {
+        btnSearch.setOnClickListener(v -> {
             String q = etSearch.getText().toString().trim();
-            statusTxt.setText(q.isEmpty() ? "Популярные города (или введите запрос):" : "Поиск «" + q + "»...");
-            weather.searchCitiesAsync(q, (results, err) -> {
-                if (!dialog.isShowing()) return;
-                listContainer.removeAllViews();
-                if (results.isEmpty()) {
-                    listContainer.addView(makeSubText(act, err == null
-                            ? "Ничего не найдено. Проверьте написание."
-                            : "Офлайн поиск: " + err));
+            if (q.isEmpty()) return;
+            statusTxt.setText("Поиск города «" + q + "»...");
+            weather.searchCitiesAsync(q, (list, err) -> {
+                listBox.removeAllViews();
+                if (list == null || list.isEmpty()) {
+                    statusTxt.setText(err != null && !err.isEmpty() ? ("Ошибка: " + err) : "Ничего не найдено");
                     return;
                 }
-                statusTxt.setText("Найдено: " + results.size() + " (нажмите для выбора)");
-                for (final WeatherController.CityOption opt : results) {
-                    boolean isCur = opt.name.equalsIgnoreCase(weather.getCityName());
-                    TextView row = makeBtn(act,
-                            (isCur ? "✓ " : "📍 ") + opt.name
-                                    + (opt.region.isEmpty() ? "" : " • " + opt.region),
-                            isCur);
-                    row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                statusTxt.setText("Выберите город:");
+                for (final WeatherController.CityOption opt : list) {
+                    TextView row = makeBtn(act, opt.name + (opt.region.isEmpty() ? "" : " (" + opt.region + ")"), false);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    rLp.bottomMargin = dp(act, 6);
-                    row.setOnClickListener(v -> {
-                        weather.selectCity(opt, (data, e2) -> onSelected.run());
-                        onSelected.run();
-                        dialog.dismiss();
+                    lp.bottomMargin = dp(act, 5);
+                    row.setOnClickListener(rv -> {
+                        weather.selectCity(opt, (data, wErr) -> {
+                            if (onSelected != null) onSelected.run();
+                        });
+                        if (onSelected != null) onSelected.run();
+                        dlg.dismiss();
                     });
-                    listContainer.addView(row, rLp);
+                    listBox.addView(row, lp);
                 }
             });
-        };
+        });
+        dlg.show();
+    }
 
-        btnSearch.setOnClickListener(v -> doSearch[0].run());
-        dialog.show();
-        doSearch[0].run();
+    private interface BoolCb { void onChange(boolean v); }
+    private interface IntCb { void onPick(int idx); }
+
+    private static View makeMd3ToggleRow(
+            Activity act, WorkspaceConfig ws, String text, boolean initial, final BoolCb cb) {
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(act, 5), 0, dp(act, 5));
+
+        TextView tv = new TextView(act);
+        tv.setText(text);
+        tv.setTextColor(0xFFE6E1E5);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Md3IconDrawer.Md3ToggleView sw = new Md3IconDrawer.Md3ToggleView(act, initial);
+        sw.configureAppearance(0xFF7CEEFF, ws.switchAnimStyle, false, false);
+        sw.setOnCheckedListener(cb::onChange);
+        row.addView(sw, new LinearLayout.LayoutParams(dp(act, 48), dp(act, 28)));
+        return row;
+    }
+
+    private static void add3ChoiceRow(Activity act, LinearLayout body, String[] labels, int activeIdx, final IntCb cb) {
+        LinearLayout r = new LinearLayout(act);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < labels.length; i++) {
+            final int k = i;
+            TextView b = makeBtn(act, labels[i], i == activeIdx);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            b.setOnClickListener(v -> cb.onPick(k));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < labels.length - 1) lp.rightMargin = dp(act, 5);
+            r.addView(b, lp);
+        }
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rl.bottomMargin = dp(act, 6);
+        body.addView(r, rl);
     }
 
     private static void addRow4(Activity act, LinearLayout row, View a, View b, View c, View d) {
@@ -772,28 +890,20 @@ public final class SettingsDialogs {
         return sv;
     }
 
-    private static CheckBox makeCheck(Activity act, String txt, boolean checked) {
-        CheckBox cb = new CheckBox(act);
-        cb.setText(txt);
-        cb.setChecked(checked);
-        cb.setTextColor(0xFFE6E1E5);
-        return cb;
-    }
-
     private static TextView makeSectionTitle(Activity act, String txt) {
         TextView tv = new TextView(act);
         tv.setText(txt);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         tv.setTextColor(0xFF7CEEFF);
-        tv.setPadding(0, dp(act, 8), 0, dp(act, 5));
+        tv.setPadding(0, dp(act, 8), 0, dp(act, 4));
         return tv;
     }
 
     private static TextView makeSubText(Activity act, String txt) {
         TextView tv = new TextView(act);
         tv.setText(txt);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         tv.setTextColor(0xFFCAC4D0);
         return tv;
     }
@@ -812,9 +922,9 @@ public final class SettingsDialogs {
     private static TextView makeSmallBtn(Activity act, String text, boolean active) {
         TextView tv = new TextView(act);
         tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(act, 8), dp(act, 5), dp(act, 8), dp(act, 5));
+        tv.setPadding(dp(act, 7), dp(act, 5), dp(act, 7), dp(act, 5));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(act, 4);

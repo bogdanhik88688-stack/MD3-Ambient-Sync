@@ -48,7 +48,7 @@ public final class CodeWorkspaceView extends FrameLayout {
         this.host = host;
 
         this.placeholderView = new TextView(ctx);
-        placeholderView.setText("🧩 " + (title == null || title.isEmpty() ? "Код-экран" : title)
+        placeholderView.setText((title == null || title.isEmpty() ? "Код-экран" : title)
                 + "\nНажмите для запуска HTML/CSS/JS виджета...");
         placeholderView.setTextColor(0xFFCFF6FF);
         placeholderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);

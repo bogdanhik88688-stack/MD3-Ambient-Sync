@@ -34,6 +34,7 @@ public final class ExpressivePager extends FrameLayout {
     private VelocityTracker velocityTracker;
 
     private WorkspaceConfig.SwipeAnimStyle animStyle = WorkspaceConfig.SwipeAnimStyle.SPRING_PARALLAX;
+    private boolean animationsDisabled = false;
     private OnPageChangeListener pageChangeListener;
 
     private int currentPage = 0;
@@ -56,6 +57,11 @@ public final class ExpressivePager extends FrameLayout {
     public void setSwipeAnimStyle(WorkspaceConfig.SwipeAnimStyle style) {
         this.animStyle = style == null ? WorkspaceConfig.SwipeAnimStyle.SPRING_PARALLAX : style;
         layoutAndTransformPages();
+    }
+
+    public void setAnimationsDisabled(boolean disabled) {
+        this.animationsDisabled = disabled;
+        if (disabled && snapAnimator != null) snapAnimator.cancel();
     }
 
     public void setOnPageChangeListener(OnPageChangeListener listener) {
@@ -94,7 +100,7 @@ public final class ExpressivePager extends FrameLayout {
         if (pages.isEmpty()) return;
         final int target = Math.max(0, Math.min(pages.size() - 1, index));
         if (snapAnimator != null) snapAnimator.cancel();
-        if (!animate || getWidth() <= 0) {
+        if (!animate || animationsDisabled || getWidth() <= 0) {
             currentPage = target;
             scrollPos = target;
             layoutAndTransformPages();

@@ -53,6 +53,11 @@ public final class PcSyncClient {
         public int configVersion;
         public String designStyle = "";
         public String syncSourceMode = "";
+        public String iconStyle = "";
+        public int iconWidthDp = 0;
+        public int iconHeightDp = 0;
+        public String fontPreset = "";
+        public int fontSizeScalePct = 0;
         public String geminiApiKey = "";
         public String geminiModel = "";
         public String wakeWords = "";
@@ -321,6 +326,11 @@ public final class PcSyncClient {
             knownConfigVersion = s.configVersion;
             s.designStyle = o.optString("designStyle", "");
             s.syncSourceMode = o.optString("syncSourceMode", "");
+            s.iconStyle = o.optString("iconStyle", "");
+            s.iconWidthDp = o.optInt("iconWidthDp", 0);
+            s.iconHeightDp = o.optInt("iconHeightDp", 0);
+            s.fontPreset = o.optString("fontPreset", "");
+            s.fontSizeScalePct = o.optInt("fontSizeScalePct", 0);
             s.geminiApiKey = o.optString("geminiApiKey", "");
             s.geminiModel = o.optString("geminiModel", "");
             s.wakeWords = o.optString("wakeWords", "");

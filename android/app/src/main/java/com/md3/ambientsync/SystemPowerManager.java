@@ -34,7 +34,7 @@ public final class SystemPowerManager {
         NORMAL("Обычный", "Обычн.", 3000L, -1f, false, true, false, 1401600),
         ECO("Эко", "Эко", 3000L, 0.14f, true, true, false, 787200),
         OPTIMAL("Самый оптимальный", "Оптим.", 15000L, 0.72f, true, false, true, 902000),
-        ULTRA("Супер-Эко", "Супер", 10000L, 0.06f, true, false, true, 600000);
+        ULTRA_ECO("Ультра-Эконом", "Ультра", 20000L, 0.06f, true, false, true, 333000);
 
         public final String label;
         public final String shortLabel;
@@ -65,6 +65,7 @@ public final class SystemPowerManager {
         }
 
         public static PowerMode fromName(String name) {
+            if ("ULTRA".equals(name) || "ULTRA_ECO".equals(name)) return ULTRA_ECO;
             if (name != null) {
                 for (PowerMode m : values()) {
                     if (m.name().equals(name)) return m;
@@ -90,7 +91,7 @@ public final class SystemPowerManager {
         }
 
         public String formatCompact() {
-            return String.format(Locale.US, "%s%d%% %.0f°C", charging ? "⚡" : "", level, tempC);
+            return String.format(Locale.US, "%s%d%% %.0f°C", charging ? "+" : "", level, tempC);
         }
     }
 
@@ -212,10 +213,8 @@ public final class SystemPowerManager {
             } else {
                 sb.append("settings put global low_power 1\n");
                 sb.append("echo 0 > /sys/class/leds/button-backlight/brightness 2>/dev/null\n");
-                sb.append("for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq; do echo ")
-                        .append(mode.cpuMaxFreqKhz)
-                        .append(" > \"$f\" 2>/dev/null; done\n");
-                sb.append("for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo ondemand > \"$f\" 2>/dev/null; done\n");
+                appendCpuCapScript(sb, mode.cpuMaxFreqKhz);
+                sb.append("for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo ").append(mode == PowerMode.ULTRA_ECO ? "powersave" : "ondemand").append(" > \"$f\" 2>/dev/null; done\n");
             }
             sb.append("exit\n");
             String out = runSuScript(sb.toString());
@@ -259,8 +258,7 @@ public final class SystemPowerManager {
             sb.append("id | grep -q 'uid=0' && echo ROOT_OK\n");
             sb.append("echo -900 > /proc/").append(myPid).append("/oom_score_adj 2>/dev/null\n");
             sb.append("renice -n -12 -p ").append(myPid).append(" 2>/dev/null\n");
-            sb.append("for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq; do echo ")
-                    .append(Math.max(600000, cpuMaxFreqKhz)).append(" > \"$f\" 2>/dev/null; done\n");
+            appendCpuCapScript(sb, cpuMaxFreqKhz);
             sb.append("for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo interactive > \"$f\" 2>/dev/null; done\n");
             sb.append("settings put global low_power 0\n");
 
@@ -416,6 +414,25 @@ public final class SystemPowerManager {
             if (!keep.contains(extra)) targets.add(extra);
         }
         return targets;
+    }
+
+    private static void appendCpuCapScript(StringBuilder sb, int targetKhz) {
+        // Pick exact targetKhz (e.g. 333000) if kernel supports it, otherwise best <= target or min freq
+        sb.append("for d in /sys/devices/system/cpu/cpu*/cpufreq; do\n");
+        sb.append("  AVAIL=$(cat \"$d/scaling_available_frequencies\" 2>/dev/null)\n");
+        sb.append("  PICK=").append(targetKhz).append("\n");
+        sb.append("  if [ -n \"$AVAIL\" ]; then\n");
+        sb.append("    BEST=\"\"; MINF=\"\"\n");
+        sb.append("    for f in $AVAIL; do\n");
+        sb.append("      if [ -z \"$MINF\" ] || [ \"$f\" -lt \"$MINF\" ] 2>/dev/null; then MINF=\"$f\"; fi\n");
+        sb.append("      if [ \"$f\" -le ").append(targetKhz).append(" ] 2>/dev/null; then\n");
+        sb.append("        if [ -z \"$BEST\" ] || [ \"$f\" -gt \"$BEST\" ] 2>/dev/null; then BEST=\"$f\"; fi\n");
+        sb.append("      fi\n");
+        sb.append("    done\n");
+        sb.append("    if [ -n \"$BEST\" ]; then PICK=\"$BEST\"; elif [ -n \"$MINF\" ]; then PICK=\"$MINF\"; fi\n");
+        sb.append("  fi\n");
+        sb.append("  echo \"$PICK\" > \"$d/scaling_max_freq\" 2>/dev/null\n");
+        sb.append("done\n");
     }
 
     private static String runSuScript(String script) {

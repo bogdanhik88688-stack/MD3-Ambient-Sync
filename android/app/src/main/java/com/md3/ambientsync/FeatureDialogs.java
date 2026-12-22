@@ -144,36 +144,100 @@ public final class FeatureDialogs {
         final Handler uiHandler = new Handler(Looper.getMainLooper());
         LinearLayout root = createDialogContainer(act);
 
-        final TextView currentInfo = makeSubText(act,
-                "Текущее устройство: " + ble.getSelectedName()
-                        + (ble.getSelectedMac().isEmpty() ? " (автопоиск)" : " [" + ble.getSelectedMac() + "]"));
-        root.addView(currentInfo);
+        final TextView configuredTitle = makeSubText(act,
+                "Настроенные BLE-устройства (до " + BleStripController.MAX_CONFIGURED_DEVICES + ", синхронизация в несколько подходов по приоритету):");
+        configuredTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        configuredTitle.setTextColor(0xFF7CEEFF);
+        configuredTitle.setPadding(0, 0, 0, dp(act, 6));
+        root.addView(configuredTitle);
+
+        final LinearLayout configuredContainer = new LinearLayout(act);
+        configuredContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(configuredContainer);
 
         final TextView scanStatus = makeSubText(act, "Сканирование Bluetooth LE устройств...");
-        scanStatus.setPadding(0, dp(act, 4), 0, dp(act, 8));
+        scanStatus.setPadding(0, dp(act, 10), 0, dp(act, 6));
         root.addView(scanStatus);
 
         final LinearLayout listContainer = new LinearLayout(act);
         listContainer.setOrientation(LinearLayout.VERTICAL);
         root.addView(listContainer);
 
-        AlertDialog dialog = new AlertDialog.Builder(act)
-                .setTitle("Выбор Bluetooth подсветки")
+        final AlertDialog dialog = new AlertDialog.Builder(act)
+                .setTitle("Bluetooth LE подсветка (до 6 шт.)")
                 .setView(wrapScroll(act, root))
-                .setNeutralButton("Авто (MELK-OA10)", (d, w) -> ble.resetToDefaultAutoSearch())
+                .setNeutralButton("Сброс (MELK-OA10)", (d, w) -> ble.resetToDefaultAutoSearch())
                 .setNegativeButton("Закрыть", null)
                 .create();
 
+        final Runnable[] renderConfiguredRef = new Runnable[1];
+        renderConfiguredRef[0] = () -> {
+            configuredContainer.removeAllViews();
+            List<BleStripController.ConfiguredBleDevice> saved = ble.getConfiguredDevices();
+            configuredTitle.setText("Настроенные BLE (" + saved.size() + "/" + BleStripController.MAX_CONFIGURED_DEVICES + ") — очередь приоритета:");
+            if (saved.isEmpty()) {
+                configuredContainer.addView(makeSubText(act, "Список пуст (автопоиск MELK-OA10). Добавьте до 6 устройств ниже."));
+                return;
+            }
+            for (int i = 0; i < saved.size(); i++) {
+                final BleStripController.ConfiguredBleDevice cfg = saved.get(i);
+                LinearLayout card = new LinearLayout(act);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(dp(act, 8), dp(act, 7), dp(act, 8), dp(act, 7));
+                styleDialogItem(act, card, cfg.enabled);
+
+                LinearLayout info = new LinearLayout(act);
+                info.setOrientation(LinearLayout.VERTICAL);
+                String stateTxt = cfg.ready ? "Готово" : (cfg.connected ? "Подкл." : (cfg.enabled ? "Ожидание" : "Выкл"));
+                TextView tvT = new TextView(act);
+                tvT.setText("#" + (cfg.priority + 1) + "  " + (cfg.name.isEmpty() ? cfg.mac : cfg.name));
+                tvT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                tvT.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                tvT.setTextColor(0xFFFFFFFF);
+                info.addView(tvT);
+                info.addView(makeSubText(act, cfg.mac + " • " + stateTxt));
+                card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView btnUp = makeDialogBtn(act, "Выше", false);
+                TextView btnDn = makeDialogBtn(act, "Ниже", false);
+                TextView btnOn = makeDialogBtn(act, cfg.enabled ? "ВКЛ" : "ВЫКЛ", cfg.enabled);
+                TextView btnDel = makeDialogBtn(act, "X", false);
+
+                btnUp.setPadding(dp(act, 7), dp(act, 5), dp(act, 7), dp(act, 5));
+                btnDn.setPadding(dp(act, 7), dp(act, 5), dp(act, 7), dp(act, 5));
+                btnOn.setPadding(dp(act, 7), dp(act, 5), dp(act, 7), dp(act, 5));
+                btnDel.setPadding(dp(act, 7), dp(act, 5), dp(act, 7), dp(act, 5));
+
+                LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                gp.leftMargin = dp(act, 4);
+                card.addView(btnUp, gp);
+                card.addView(btnDn, gp);
+                card.addView(btnOn, gp);
+                card.addView(btnDel, gp);
+
+                btnUp.setOnClickListener(v -> { ble.moveDevicePriority(cfg.mac, -1); renderConfiguredRef[0].run(); });
+                btnDn.setOnClickListener(v -> { ble.moveDevicePriority(cfg.mac, 1); renderConfiguredRef[0].run(); });
+                btnOn.setOnClickListener(v -> { ble.setDeviceEnabled(cfg.mac, !cfg.enabled); renderConfiguredRef[0].run(); });
+                btnDel.setOnClickListener(v -> { ble.removeDevice(cfg.mac); renderConfiguredRef[0].run(); });
+
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                cLp.bottomMargin = dp(act, 5);
+                configuredContainer.addView(card, cLp);
+            }
+        };
+
         final Runnable rescanAction = () -> ble.startDevicePickerScan((devices, scanningNow) -> uiHandler.post(() -> {
             if (!dialog.isShowing()) return;
+            renderConfiguredRef[0].run();
             scanStatus.setText(scanningNow
                     ? "Поиск рядом... найдено: " + devices.size()
-                    : "Найдено устройств: " + devices.size() + " (тапните по нужному)");
+                    : "Найдено рядом: " + devices.size() + " (нажмите для добавления)");
             listContainer.removeAllViews();
 
             if (devices.isEmpty()) {
-                TextView empty = makeSubText(act, "Устройства пока не видны. Включите Bluetooth и питание ленты.");
-                listContainer.addView(empty);
+                listContainer.addView(makeSubText(act, "Устройства пока не видны. Включите Bluetooth и питание контроллера."));
                 return;
             }
 
@@ -181,30 +245,31 @@ public final class FeatureDialogs {
                 LinearLayout row = new LinearLayout(act);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(act, 10), dp(act, 9), dp(act, 10), dp(act, 9));
+                row.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
                 styleDialogItem(act, row, dev.selected);
 
                 LinearLayout textCol = new LinearLayout(act);
                 textCol.setOrientation(LinearLayout.VERTICAL);
                 String title = dev.name.isEmpty() ? "(Безымянное BLE устройство)" : dev.name;
                 TextView tvName = new TextView(act);
-                tvName.setText((dev.selected ? "✓ " : "") + title + (dev.connected ? " • подключено" : ""));
+                tvName.setText((dev.selected ? "[OK] " : "") + title + (dev.connected ? " • подключено" : ""));
                 tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
                 tvName.setTypeface(Typeface.create("sans-serif-medium", dev.selected ? Typeface.BOLD : Typeface.NORMAL));
                 textCol.addView(tvName);
 
-                TextView tvMac = makeSubText(act, dev.mac + " • сигнал " + dev.rssi + " дБм");
-                textCol.addView(tvMac);
-
+                textCol.addView(makeSubText(act, dev.mac + " • сигнал " + dev.rssi + " дБм"));
                 row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                TextView btnPick = makeDialogBtn(act, dev.selected ? "Выбрано" : "Выбрать", dev.selected);
+                TextView btnPick = makeDialogBtn(act, dev.selected ? "Добавлено" : "+ Добавить", dev.selected);
                 row.addView(btnPick);
 
                 View.OnClickListener pickClick = v -> {
                     String chosenName = dev.name.isEmpty() ? dev.mac : dev.name;
-                    ble.selectTargetDevice(dev.mac, chosenName);
-                    dialog.dismiss();
+                    if (ble.addOrEnableDevice(dev.mac, chosenName)) {
+                        renderConfiguredRef[0].run();
+                    } else {
+                        scanStatus.setText("Достигнут лимит 6 устройств — удалите ненужное выше");
+                    }
                 };
                 row.setOnClickListener(pickClick);
                 btnPick.setOnClickListener(pickClick);
@@ -216,13 +281,14 @@ public final class FeatureDialogs {
             }
         }));
 
-        TextView btnRescan = makeDialogBtn(act, "↻ Обновить поиск BLE", false);
+        TextView btnRescan = makeDialogBtn(act, "Обновить поиск BLE", false);
         LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bsLp.bottomMargin = dp(act, 10);
         btnRescan.setOnClickListener(v -> rescanAction.run());
-        root.addView(btnRescan, 2, bsLp);
+        root.addView(btnRescan, 3, bsLp);
 
+        renderConfiguredRef[0].run();
         dialog.setOnDismissListener(d -> ble.stopDevicePickerScan());
         dialog.show();
         rescanAction.run();
@@ -243,7 +309,7 @@ public final class FeatureDialogs {
         addLp.rightMargin = dp(act, 8);
         topActions.addView(btnAdd, addLp);
 
-        TextView btnTest = makeDialogBtn(act, "🔔 Тест звонка", false);
+        TextView btnTest = makeDialogBtn(act, "Тест звонка", false);
         topActions.addView(btnTest);
 
         final LinearLayout listContainer = new LinearLayout(act);
@@ -302,7 +368,7 @@ public final class FeatureDialogs {
                 });
                 row.addView(btnToggle, btLp);
 
-                TextView btnDel = makeDialogBtn(act, "✕", false);
+                TextView btnDel = makeDialogBtn(act, "X", false);
                 btnDel.setOnClickListener(v -> {
                     mgr.deleteAlarm(a.id);
                     renderRef[0].run();
@@ -423,7 +489,7 @@ public final class FeatureDialogs {
                 col.addView(makeSubText(act, t.label + (t.running ? " • идёт" : " • пауза")));
                 row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                TextView btnRun = makeDialogBtn(act, t.running ? "⏸" : "▶", t.running);
+                TextView btnRun = makeDialogBtn(act, t.running ? "Пауза" : "Старт", t.running);
                 LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 b1Lp.rightMargin = dp(act, 5);
@@ -445,7 +511,7 @@ public final class FeatureDialogs {
                 });
                 row.addView(btnRst, b2Lp);
 
-                TextView btnDel = makeDialogBtn(act, "✕", false);
+                TextView btnDel = makeDialogBtn(act, "X", false);
                 btnDel.setOnClickListener(v -> {
                     mgr.deleteTimer(t.id);
                     renderRef[0].run();
@@ -501,7 +567,7 @@ public final class FeatureDialogs {
         customRow.addView(etM, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         customRow.addView(etS, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnCustomStart = makeDialogBtn(act, "▶ Старт", true);
+        TextView btnCustomStart = makeDialogBtn(act, "Старт", true);
         LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         csLp.leftMargin = dp(act, 8);
@@ -729,12 +795,12 @@ public final class FeatureDialogs {
         modelRow.setOrientation(LinearLayout.HORIZONTAL);
         root.addView(modelRow);
 
-        final TextView btnPickModel = makeDialogBtn(act, "🤖 " + selectedModel[0] + " ▾", false);
+        final TextView btnPickModel = makeDialogBtn(act, selectedModel[0] + " v", false);
         LinearLayout.LayoutParams mpLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         mpLp.rightMargin = dp(act, 6);
         modelRow.addView(btnPickModel, mpLp);
 
-        final TextView btnFetchModels = makeDialogBtn(act, "↻ Из API", true);
+        final TextView btnFetchModels = makeDialogBtn(act, "Из API", true);
         modelRow.addView(btnFetchModels);
 
         btnPickModel.setOnClickListener(v -> {
@@ -744,7 +810,7 @@ public final class FeatureDialogs {
                 items[i] = modelChoices.get(i);
                 if (items[i].equals(selectedModel[0])) checked = i;
             }
-            items[items.length - 1] = "✏ Ввести имя модели вручную...";
+            items[items.length - 1] = "Ввести имя модели вручную...";
             new AlertDialog.Builder(act)
                     .setTitle("Выберите модель Gemini")
                     .setSingleChoiceItems(items, checked, (d, idx) -> {
@@ -759,13 +825,13 @@ public final class FeatureDialogs {
                                     .setPositiveButton("OK", (cd, cw) -> {
                                         selectedModel[0] = GeminiVoiceClient.sanitizeModelId(customBox.getText().toString());
                                         if (!modelChoices.contains(selectedModel[0])) modelChoices.add(0, selectedModel[0]);
-                                        btnPickModel.setText("🤖 " + selectedModel[0] + " ▾");
+                                        btnPickModel.setText(selectedModel[0] + " v");
                                     })
                                     .setNegativeButton("Отмена", null)
                                     .show();
                         } else if (idx >= 0 && idx < modelChoices.size()) {
                             selectedModel[0] = modelChoices.get(idx);
-                            btnPickModel.setText("🤖 " + selectedModel[0] + " ▾");
+                            btnPickModel.setText(selectedModel[0] + " v");
                         }
                     })
                     .setNegativeButton("Отмена", null)
@@ -773,16 +839,16 @@ public final class FeatureDialogs {
         });
 
         btnFetchModels.setOnClickListener(v -> {
-            btnFetchModels.setText("⏳...");
+            btnFetchModels.setText("...");
             va.fetchModelsAsync(etKey.getText().toString(), models -> {
-                btnFetchModels.setText("↻ Из API");
+                btnFetchModels.setText("Из API");
                 if (models != null && !models.isEmpty()) {
                     modelChoices.clear();
                     modelChoices.addAll(models);
                     if (!modelChoices.contains(selectedModel[0])) {
                         selectedModel[0] = modelChoices.get(0);
                     }
-                    btnPickModel.setText("🤖 " + selectedModel[0] + " ▾");
+                    btnPickModel.setText(selectedModel[0] + " v");
                     modelHdr.setText("Модель Gemini (загружено из API: " + modelChoices.size() + "):");
                 } else {
                     modelHdr.setText("Не удалось загрузить модели — проверьте ключ/сеть");
@@ -824,10 +890,10 @@ public final class FeatureDialogs {
         root.addView(recRow);
 
         String[][] recDefs = new String[][]{
-                {"🎙 Имя (Акт.)", "wake", "Имя активации"},
-                {"🔉 Тише -10%", "vol_down", "Тише"},
-                {"🔊 Громче +10%", "vol_up", "Громче"},
-                {"🌡 Градусы", "temp", "Сколько градусов"}
+                {"Имя (Акт.)", "wake", "Имя активации"},
+                {"Тише -10%", "vol_down", "Тише"},
+                {"Громче +10%", "vol_up", "Громче"},
+                {"Градусы", "temp", "Сколько градусов"}
         };
         for (int i = 0; i < recDefs.length; i++) {
             final String title = recDefs[i][0];
@@ -855,14 +921,14 @@ public final class FeatureDialogs {
         });
         rowBottom.addView(btnClear);
 
-        TextView btnTestCmd = makeDialogBtn(act, "▶ Пробудить сейчас", true);
+        TextView btnTestCmd = makeDialogBtn(act, "Пробудить сейчас", true);
         LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         btLp.leftMargin = dp(act, 8);
         btnTestCmd.setOnClickListener(v -> va.triggerManualActivation());
         rowBottom.addView(btnTestCmd, btLp);
 
         new AlertDialog.Builder(act)
-                .setTitle("🎙 Ассистент Gemini AI")
+                .setTitle("Ассистент Gemini AI")
                 .setView(wrapScroll(act, root))
                 .setPositiveButton("Сохранить", (d, w) -> {
                     va.setGeminiApiKey(etKey.getText().toString());
@@ -920,7 +986,7 @@ public final class FeatureDialogs {
         aLp.topMargin = dp(act, 10);
         root.addView(actRow, aLp);
 
-        TextView btnApply = makeDialogBtn(act, "✓ Включить Частный DNS (Root)", true);
+        TextView btnApply = makeDialogBtn(act, "Включить Частный DNS (Root)", true);
         LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f);
         b1.rightMargin = dp(act, 6);
         btnApply.setOnClickListener(v -> dnsMgr.applyDnsAsync(etHost.getText().toString(), true, (ok, modeNow, specNow) -> uiHandler.post(() -> {
@@ -937,7 +1003,7 @@ public final class FeatureDialogs {
         actRow.addView(btnOff, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f));
 
         new AlertDialog.Builder(act)
-                .setTitle("🌐 Частный DNS (Обход ограничений)")
+                .setTitle("Частный DNS (Обход ограничений)")
                 .setView(wrapScroll(act, root))
                 .setNeutralButton("Настройки сети Android", (d, w) -> {
                     try { act.startActivity(dnsMgr.buildSystemNetworkSettingsIntent()); } catch (Exception ignored) {}
